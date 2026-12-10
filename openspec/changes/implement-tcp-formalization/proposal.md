@@ -1,3 +1,5 @@
+> **Superseded (Dec 2026):** RFC 9293 rewrite + delivery safety + codec + arm64 binary refinement landed on top of this RFC 793 scaffold/fix pass. See `README.md` and `whitepaper.pdf` for current structure and proofs.
+
 # Change: Implement the full TCP (RFC 793) formalization
 
 ## Why
