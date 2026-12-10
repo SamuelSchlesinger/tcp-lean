@@ -1,0 +1,14 @@
+obj_name = "tcprs"
+title = "`impl/rust`"
+target = "aarch64-unknown-linux-musl"
+namespace_prefix = "TcpImpl"
+hashed_inputs = ["../build.sh", "../Cargo.toml", "../src/lib.rs"]
+build_script = "../build.sh"
+c_objects = ["tcprs.o"]
+
+[atoms]
+atoms_file = "../../TcpImpl/Generated/Atoms.lean"
+prefix = "tcp"
+exports = ["tcp_exec"]
+bind_strong_exports = false
+cone_only = false

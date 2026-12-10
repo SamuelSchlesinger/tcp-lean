@@ -1,0 +1,18 @@
+name = "tcp_impl"
+version = "0.1.0"
+defaultTargets = ["TcpImpl"]
+weakLeanArgs = ["-M", "12288", "-j4"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "tcp"
+path = ".."
+
+[[require]]
+name = "prooflib"
+path = "../vendor/arm64-semantics/ProofLib"
+
+[[lean_lib]]
+name = "TcpImpl"
