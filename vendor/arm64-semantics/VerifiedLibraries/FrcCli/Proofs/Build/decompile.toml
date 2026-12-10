@@ -1,0 +1,25 @@
+# Declarative VDec decompilation configuration for `VerifiedLibraries/FrcCli`.
+
+base_dir = "../.."
+atoms = "Generated/FrcCliAtoms.lean"
+out_dir = "Generated"
+
+[[fn]]
+atom = "frc_streq"
+fn_name = "frcStreq"
+out = "StreqDecomp.lean"
+
+[[fn]]
+atom = "frc_write_all"
+fn_name = "frcWriteAll"
+out = "WriteAllDecomp.lean"
+
+[[fn]]
+atom = "frc_read_all"
+fn_name = "frcReadAll"
+out = "ReadAllDecomp.lean"
+
+[[fn]]
+atom = "frc_utf8_step"
+fn_name = "frcUtf8Step"
+out = "FrcUtf8StepDecomp.lean"

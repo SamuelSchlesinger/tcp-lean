@@ -1,0 +1,122 @@
+# Translation configuration for `VerifiedLibraries/RustStd/Implementation` (`rust-obj2lean`).
+
+obj_name = "rust_std"
+title = "`VerifiedLibraries/RustStd/Implementation`"
+target = "aarch64-unknown-linux-musl"
+namespace_prefix = "VerifiedLibraries.RustStd"
+hashed_inputs = ["build.sh"]
+build_script = "build.sh"
+c_archives = ["build/libcompiler_builtins_aarch64.a"]
+
+[[sysroot_objects]]
+crate = "core"
+roots = [
+  # `<u64 as core::fmt::Display>::fmt` (pulls in `<u64>::_fmt_inner` and `DEC_DIGITS_LUT`)
+  "_RNvXsd_NtNtNtCs2kXltWtc1W_4core3fmt3num3impyNtB9_7Display3fmt",
+  # `core::fmt::Formatter::pad_integral` (pulls in `pad_integral::write_prefix`)
+  "_RNvMsa_NtCs2kXltWtc1W_4core3fmtNtB5_9Formatter12pad_integral",
+  # `core::fmt::write`
+  "_RNvNtCs2kXltWtc1W_4core3fmt5write",
+  # `core::slice::memchr::memrchr` & `memchr_aligned`
+  "_RNvNtNtCs2kXltWtc1W_4core5slice6memchr7memrchr",
+  "_RNvNtNtCs2kXltWtc1W_4core5slice6memchr14memchr_aligned",
+  # `core::str::converts::from_utf8` & `<str>::from_utf8`
+  "_RNvNtNtCs2kXltWtc1W_4core3str8converts9from_utf8",
+  "_RNvMNtCs2kXltWtc1W_4core3stre9from_utf8",
+  # `core::slice::sort::stable::drift::sqrt_approx`
+  "_RNvNtNtNtNtCs2kXltWtc1W_4core5slice4sort6stable5drift11sqrt_approx",
+  # `core::fmt::{Formatter::write_str, Formatter::pad, <str as Display>::fmt, <u32 as Display>::fmt}`
+  "_RNvMsa_NtCs2kXltWtc1W_4core3fmtNtB5_9Formatter9write_str",
+  "_RNvXsb_NtCs2kXltWtc1W_4core3fmtNtB5_9FormatterNtB5_5Write9write_str",
+  "_RNvMsa_NtCs2kXltWtc1W_4core3fmtNtB5_9Formatter3pad",
+  "_RNvXsi_NtCs2kXltWtc1W_4core3fmteNtB5_7Display3fmt",
+  "_RNvXs8_NtNtNtCs2kXltWtc1W_4core3fmt3num3impmNtB9_7Display3fmt",
+  # `core::io::error::os_functions::OS_FUNCTIONS`
+  "_RNvNtNtNtCs2kXltWtc1W_4core2io5error12os_functions12OS_FUNCTIONS",
+]
+
+[[sysroot_objects]]
+crate = "std"
+roots = [
+  # `std::rt::lang_start_internal` (pulls in `make_handler`, `drop_handler`, `CLEANUP`, runtime statics)
+  "_RNvNtCsiKaSbYLw9fL_3std2rt19lang_start_internal",
+  # `std::sys::sync::once::futex::Once::call`
+  "_RNvMs0_NtNtNtNtCsiKaSbYLw9fL_3std3sys4sync4once5futexNtB5_4Once4call",
+  # `__rustc::__rdl_alloc`, `__rdl_dealloc`, `__rdl_realloc`
+  "_RNvCs1njKG4L9aB3_7___rustc11___rdl_alloc",
+  "_RNvCs1njKG4L9aB3_7___rustc13___rdl_dealloc",
+  "_RNvCs1njKG4L9aB3_7___rustc13___rdl_realloc",
+  "_RNvCs1njKG4L9aB3_7___rustc18___rdl_alloc_zeroed",
+  # `std::io::stdio::stdin` (pulls in `OnceLock<Stdin>::initialize` & `stdin::INSTANCE`)
+  "_RNvNtNtCsiKaSbYLw9fL_3std2io5stdio5stdin",
+  # `<std::io::stdio::Stdin as std::io::Read>::read_to_end` (pulls in `BufReader`, `default_read_to_end`, `small_probe_read`, `RawVecInner`)
+  "_RNvXs3_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_5StdinNtB7_4Read11read_to_end",
+  # `std::io::stdio::_print` (pulls in `print_to_buffer_if_capture_used`, `OnceLock<Stdout>::initialize`, `STDOUT`, `drop_glue::<LineWriter>`)
+  "_RNvNtNtCsiKaSbYLw9fL_3std2io5stdio6__print",
+  # `<&std::io::stdio::Stdout as std::io::Write>::write_fmt` (pulls in `Adapter<StdoutLock>::write_str`)
+  "_RNvXsf_NtNtCsiKaSbYLw9fL_3std2io5stdioRNtB5_6StdoutNtB7_5Write9write_fmt",
+  # `<std::io::stdio::StdoutLock as std::io::Write>::write_all` (pulls in `BufWriter::flush_buf`)
+  "_RNvXsi_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_10StdoutLockNtB7_5Write9write_all",
+  # `std::env::args_os` + buffered `StdinLock` / `Stdout` CLI I/O entry points
+  "_RNvNtCsiKaSbYLw9fL_3std3env7args_os",
+  "_RNvMs1_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_5Stdin4lock",
+  "_RNvXs8_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_9StdinLockNtB7_7BufRead8fill_buf",
+  "_RNvXs8_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_9StdinLockNtB7_7BufRead7consume",
+  "_RNvNtNtCsiKaSbYLw9fL_3std2io5stdio6stdout",
+  "_RNvXse_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_6StdoutNtB7_5Write9write_all",
+  "_RNvXse_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_6StdoutNtB7_5Write5flush",
+  "_RNvXsf_NtNtCsiKaSbYLw9fL_3std2io5stdioRNtB5_6StdoutNtB7_5Write9write_all",
+  "_RNvXsf_NtNtCsiKaSbYLw9fL_3std2io5stdioRNtB5_6StdoutNtB7_5Write5flush",
+  "_RNvMs_NtNtNtCsiKaSbYLw9fL_3std2io8buffered9bufwriterINtB4_9BufWriterNtNtB8_5stdio9StdoutRawE14write_all_coldBa_",
+  # `std::panicking::panic_count::GLOBAL_PANIC_COUNT`
+  "_RNvNtNtCsiKaSbYLw9fL_3std9panicking11panic_count18GLOBAL_PANIC_COUNT",
+  # `rust_panic` -> `__rust_start_panic` -> `__rust_abort` -> `std::process::abort` -> `abort_internal`
+  "_RNvCs1njKG4L9aB3_7___rustc10rust_panic",
+  "_RNvCs1njKG4L9aB3_7___rustc12___rust_abort",
+  "_RNvNtCsiKaSbYLw9fL_3std7process5abort",
+  # `std::sys::random::linux::hashmap_random_keys` (pulls local `getrandom`)
+  "_RNvNtNtNtCsiKaSbYLw9fL_3std3sys6random5linux19hashmap_random_keys",
+]
+
+[[sysroot_objects]]
+crate = "panic_abort"
+roots = [
+  # `__rustc::__rust_start_panic` (`libpanic_abort` -> `__rust_abort`)
+  "_RNvCs1njKG4L9aB3_7___rustc18___rust_start_panic",
+]
+
+# Disambiguate unreachable panic cleanup hook present in both `libpanic_abort` and `libpanic_unwind`.
+[[externs]]
+name = "_RNvCs1njKG4L9aB3_7___rustc20___rust_panic_cleanup"
+kind = "func"
+
+[atoms]
+atoms_file = "Generated/RustStdAtoms.lean"
+prefix = "rustStd"
+exports = [
+  "__aarch64_cas4_acq",
+  "__aarch64_cas8_relax",
+  "__aarch64_cas8_acq",
+  "__aarch64_swp4_rel",
+  "_RNvXsd_NtNtNtCs2kXltWtc1W_4core3fmt3num3impyNtB9_7Display3fmt",
+  "_RNvMsa_NtCs2kXltWtc1W_4core3fmtNtB5_9Formatter12pad_integral",
+  "_RNvNtCs2kXltWtc1W_4core3fmt5write",
+  "_RNvNtNtCs2kXltWtc1W_4core5slice6memchr7memrchr",
+  "_RNvNtCsiKaSbYLw9fL_3std2rt19lang_start_internal",
+  "_RNvMs0_NtNtNtNtCsiKaSbYLw9fL_3std3sys4sync4once5futexNtB5_4Once4call",
+  "_RNvCs1njKG4L9aB3_7___rustc11___rdl_alloc",
+  "_RNvCs1njKG4L9aB3_7___rustc13___rdl_dealloc",
+  "_RNvCs1njKG4L9aB3_7___rustc13___rdl_realloc",
+  "_RNvNtNtCsiKaSbYLw9fL_3std2io5stdio5stdin",
+  "_RNvXs3_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_5StdinNtB7_4Read11read_to_end",
+  "_RNvNtNtCsiKaSbYLw9fL_3std2io5stdio6__print",
+  "_RNvXsf_NtNtCsiKaSbYLw9fL_3std2io5stdioRNtB5_6StdoutNtB7_5Write9write_fmt",
+  "_RNvXsi_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_10StdoutLockNtB7_5Write9write_all",
+  "_RNvMs_NtNtNtCsiKaSbYLw9fL_3std2io8buffered9bufwriterINtB4_9BufWriterNtNtB8_5stdio9StdoutRawE14write_all_coldBa_",
+  "_RNvCs1njKG4L9aB3_7___rustc10rust_panic",
+  "_RNvCs1njKG4L9aB3_7___rustc18___rust_start_panic",
+  "_RNvCs1njKG4L9aB3_7___rustc12___rust_abort",
+  "_RNvNtCsiKaSbYLw9fL_3std7process5abort",
+]
+bind_strong_exports = false
+cone_only = false

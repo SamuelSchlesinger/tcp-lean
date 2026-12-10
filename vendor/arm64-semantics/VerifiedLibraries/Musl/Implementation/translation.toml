@@ -1,0 +1,40 @@
+# Translation configuration for `VerifiedLibraries/Musl/Implementation` (`rust-obj2lean`).
+
+obj_name = "musl"
+title = "`VerifiedLibraries/Musl/Implementation`"
+namespace_prefix = "VerifiedLibraries.Musl"
+hashed_inputs = ["build.sh"]
+build_script = "build.sh"
+c_archives = ["build/libmusl_runtime.a"]
+
+[native_compiler]
+zig_version = "0.16.0"
+
+[atoms]
+atoms_file = "Generated/MuslAtoms.lean"
+prefix = "musl"
+exports = [
+  "_start",
+  "_start_c",
+  "__libc_start_main",
+  "__init_libc",
+  "_init",
+  "__init_ssp",
+  "__init_tp",
+  "__copy_tls",
+  "__set_thread_area",
+  "exit",
+  "_fini",
+  "__stdio_exit",
+  "__funcs_on_exit",
+  "_Exit",
+  "read",
+  "write",
+  "__syscall_cp",
+  "__syscall_ret",
+  "__errno_location",
+  "memset",
+  "memcpy",
+]
+bind_strong_exports = false
+cone_only = false

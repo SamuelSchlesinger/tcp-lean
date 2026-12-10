@@ -1,0 +1,35 @@
+# Declarative VDec decompilation configuration for `VerifiedLibraries/Musl`.
+
+base_dir = "../.."
+atoms = "Generated/MuslAtoms.lean"
+out_dir = "Generated"
+
+[[fn]]
+atom = "memset"
+fn_name = "muslMemset"
+out = "MemsetDecomp.lean"
+
+[[fn]]
+atom = "copy_tls"
+fn_name = "muslCopyTls"
+out = "CopyTlsDecomp.lean"
+
+[[fn]]
+atom = "read"
+fn_name = "muslRead"
+out = "ReadDecomp.lean"
+
+[[fn]]
+atom = "write"
+fn_name = "muslWrite"
+out = "WriteDecomp.lean"
+
+[[fn]]
+atom = "syscall_ret"
+fn_name = "muslSyscallRet"
+out = "SyscallRetDecomp.lean"
+
+[[fn]]
+atom = "exit"
+fn_name = "muslExit"
+out = "ExitDecomp.lean"

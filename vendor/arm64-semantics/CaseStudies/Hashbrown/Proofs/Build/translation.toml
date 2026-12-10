@@ -1,0 +1,69 @@
+# Translation configuration for `CaseStudies/Hashbrown/Proofs/Build` (`rust-obj2lean`).
+
+obj_name = "hashbrown_cli"
+title = "`CaseStudies/Hashbrown/Implementation`"
+target = "aarch64-unknown-linux-musl"
+namespace_prefix = "CaseStudies.Hashbrown"
+hashed_inputs = [
+  "build_atoms.sh",
+  "../../Implementation/Cargo.toml",
+  "../../Implementation/Cargo.lock",
+  "../../Implementation/build.rs",
+  "../../Implementation/.cargo/config.toml",
+  "../../Implementation/src/lib.rs",
+  "../../Implementation/src/main.rs",
+]
+build_script = "build_atoms.sh"
+c_archives = ["build/libhashbrown_cli_crate.a"]
+license_header = [
+  "Machine code in this file is compiled from `hashbrown` v0.17.1",
+  "(https://github.com/rust-lang/hashbrown) at tag v0.17.1, via the thin wrapper crate",
+  "`CaseStudies/Hashbrown/Implementation`. It is therefore a derived work of hashbrown:",
+  "",
+  "  Copyright 2016 Amanieu d'Antras and The Rust Project Developers.",
+  "  SPDX-License-Identifier: MIT OR Apache-2.0",
+  "",
+  "Upstream source and licenses (`LICENSE-MIT`, `LICENSE-APACHE`) are in",
+  "`third_party/hashbrown-0.17.1/`.",
+]
+
+[native_compiler]
+zig_version = "0.16.0"
+
+[[sysroot_objects]]
+crate = "std"
+name = "std_stderr"
+roots = [
+  "_RNvXso_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_6StderrNtB7_5Write9write_all",
+  "_RNvXsp_NtNtCsiKaSbYLw9fL_3std2io5stdioRNtB5_6StderrNtB7_5Write9write_all",
+  "_RNvNvNtNtCsiKaSbYLw9fL_3std2io5stdio6stderr8INSTANCE",
+]
+
+[atoms]
+atoms_file = "Generated/HashbrownAtoms.lean"
+prefix = "hashbrownCli"
+exports = [
+  "hashbrown_new",
+  "hashbrown_with_capacity",
+  "hashbrown_insert",
+  "hashbrown_get",
+  "hashbrown_contains_key",
+  "hashbrown_remove",
+  "hashbrown_len",
+  "hashbrown_is_empty",
+  "hashbrown_clear",
+  "hashbrown_drop",
+  "main",
+  "_RNvCs1njKG4L9aB3_7___rustc12___rust_alloc",
+  "_RNvCs1njKG4L9aB3_7___rustc14___rust_dealloc",
+  "_RNvCs1njKG4L9aB3_7___rustc14___rust_realloc",
+  "_RNvCs1njKG4L9aB3_7___rustc19___rust_alloc_zeroed",
+  "_RNvCs1njKG4L9aB3_7___rustc35___rust_no_alloc_shim_is_unstable_v2",
+  "_RNvXso_NtNtCsiKaSbYLw9fL_3std2io5stdioNtB5_6StderrNtB7_5Write9write_all",
+  "_RNvXsp_NtNtCsiKaSbYLw9fL_3std2io5stdioRNtB5_6StderrNtB7_5Write9write_all",
+]
+extern_boundary = [
+  "_RNvYNtNtNtNtCsiKaSbYLw9fL_3std3sys5stdio4unix6StderrNtNtBa_2io5Write9write_allBa_",
+]
+bind_strong_exports = false
+cone_only = false

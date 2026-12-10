@@ -11,3 +11,7 @@
 *.blg
 *.fdb_latexmk
 *.fls
+
+.lake/
+target/
+impl/rust/build/tcprs.o

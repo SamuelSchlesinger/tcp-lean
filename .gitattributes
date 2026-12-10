@@ -1,0 +1,6 @@
+# Collapse vendored and generated files in GitHub PR diffs and exclude
+# vendored dependencies from repository language statistics.
+vendor/** linguist-vendored=true linguist-generated=true
+impl/TcpImpl/Generated/** linguist-generated=true
+impl/rust/src/codes.rs linguist-generated=true
+**/Cargo.lock linguist-generated=true
