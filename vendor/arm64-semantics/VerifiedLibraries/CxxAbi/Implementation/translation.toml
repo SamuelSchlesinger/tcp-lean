@@ -1,0 +1,22 @@
+# Translation configuration for `VerifiedLibraries/CxxAbi/Implementation` (`rust-obj2lean`).
+
+obj_name = "cxx_abi"
+title = "`VerifiedLibraries/CxxAbi/Implementation`"
+target = "aarch64-unknown-linux-musl"
+namespace_prefix = "VerifiedLibraries.CxxAbi"
+cxx_sources = ["cxx_abi.cc"]
+cxx_flags = ["-ffreestanding", "-faligned-allocation"]
+
+[native_compiler]
+driver = "llvm"
+llvm_version = "22.1.8"
+
+[atoms]
+atoms_file = "Generated/CxxAbiAtoms.lean"
+prefix = "cxxAbi"
+# Keep `exports` empty with `cone_only = false`: `rust-obj2lean` still extracts every atom and
+# `.symtab` export from `cxx_abi.cc`, while `place-elf` allows downstream binaries to link only
+# the subset of C++ ABI runtime functions they reference under `-Wl,--gc-sections`.
+exports = []
+bind_strong_exports = false
+cone_only = false

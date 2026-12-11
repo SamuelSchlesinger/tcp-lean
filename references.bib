@@ -1,23 +1,55 @@
+@techreport{rfc9293,
+  author      = {Wesley Eddy},
+  title       = {{Transmission Control Protocol (TCP)}},
+  institution = {Internet Engineering Task Force},
+  type        = {RFC},
+  number      = {9293},
+  month       = aug,
+  year        = {2022},
+  note        = {STD 7; obsoletes RFC 793}
+}
+
 @techreport{rfc793,
   author      = {Jon Postel},
   title       = {{Transmission Control Protocol}},
-  institution = {Information Sciences Institute, University of Southern California},
+  institution = {ISI USC},
   type        = {RFC},
   number      = {793},
   month       = sep,
-  year        = {1981},
-  url         = {https://www.rfc-editor.org/rfc/rfc793},
-  note        = {DARPA Internet Program Protocol Specification}
+  year        = {1981}
 }
 
 @techreport{rfc1122,
   author      = {Robert Braden},
   title       = {{Requirements for Internet Hosts --- Communication Layers}},
-  institution = {Internet Engineering Task Force},
+  institution = {IETF},
   type        = {RFC},
   number      = {1122},
   month       = oct,
-  year        = {1989},
-  url         = {https://www.rfc-editor.org/rfc/rfc1122},
-  note        = {STD 3}
+  year        = {1989}
+}
+
+@techreport{rfc5961,
+  author      = {Anantha Ramaiah and Randall Stewart and Murtaza Dalal},
+  title       = {{Improving TCP's Robustness to Blind In-Window Attacks}},
+  institution = {IETF},
+  type        = {RFC},
+  number      = {5961},
+  month       = aug,
+  year        = {2010}
+}
+
+@misc{arm64sem,
+  author       = {{Google DeepMind}},
+  title        = {{arm64-semantics and Signal protocol code-verification}},
+  howpublished = {\url{https://github.com/google-deepmind/code-verification}},
+  year         = {2026},
+  note         = {v0.4.0 / arm64-semantics v0.80.0}
+}
+
+@inproceedings{bishop2005,
+  author    = {Steve Bishop and Matthew Fairbairn and Michael Norrish and Peter Sewell and Michael Smith and Keith Wansbrough},
+  title     = {Rigorous specification and conformance testing techniques for network protocols, as applied to {TCP}, {UDP}, and {Sockets}},
+  booktitle = {SIGCOMM},
+  year      = {2005}
 }

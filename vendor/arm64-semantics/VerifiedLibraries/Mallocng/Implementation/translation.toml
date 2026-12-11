@@ -1,0 +1,24 @@
+# Translation configuration for `VerifiedLibraries/Mallocng/Implementation` (`rust-obj2lean`).
+
+obj_name = "mallocng"
+title = "`VerifiedLibraries/Mallocng/Implementation`"
+target = "aarch64-unknown-linux-musl"
+namespace_prefix = "VerifiedLibraries.Mallocng"
+hashed_inputs = ["build.sh"]
+build_script = "build.sh"
+c_archives = ["build/libmallocng.a"]
+
+[atoms]
+atoms_file = "Generated/MallocngAtoms.lean"
+prefix = "mallocng"
+exports = [
+  "malloc",
+  "__libc_malloc_impl",
+  "__malloc_alloc_meta",
+  "realloc",
+  "__libc_realloc",
+  "free",
+  "__libc_free",
+]
+bind_strong_exports = false
+cone_only = false

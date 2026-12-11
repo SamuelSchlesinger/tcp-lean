@@ -1,0 +1,5 @@
+# Pins the Rust toolchain for vendor `arm64-semantics/tools` and `impl/rust` `tcp_exec`
+# compilation. Output from another rustc may perturb `tcprs.o` and break `ExecProof`.
+[toolchain]
+channel = "1.98.1"
+targets = ["aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"]

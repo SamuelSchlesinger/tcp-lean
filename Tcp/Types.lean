@@ -3,38 +3,34 @@ import Tcp.SeqNum
 /-!
 # Core TCP Types
 
-Port, Socket, Segment header, and Transmission Control Block (TCB) structures.
-
-This module defines the fundamental data types used throughout the TCP
-formalization: port numbers, socket addresses, the segment header fields
-specified in RFC 793 §3.1, and the TCB variables (SND.UNA, SND.NXT, SND.WND,
-RCV.NXT, RCV.WND, ISS, IRS, etc.) that track connection state per RFC 793 §3.2.
+Connection identifiers, segments (RFC 9293 §3.1), states (§3.3.2), and
+user-interface / network primitives. The Transmission Control Block is
+merged into `Endpoint` in `Tcp/State.lean` since there is no TCB separate
+from per-connection queues in this model; wire encoding is in `Tcp/Codec.lean`.
 -/
+
+set_option autoImplicit false
 
 namespace Tcp
 
--- ============================================================================
--- Port and Socket Address
--- ============================================================================
+/-- IPv4 address in host byte order. IPv4 pseudo-header checksum and default
+    MSS conventions are used throughout. -/
+abbrev Ipv4Addr := UInt32
 
-/-- A TCP port number (16-bit). RFC 793 §2.7. -/
+/-- TCP port number. -/
 abbrev Port := UInt16
 
-/-- A socket address. We abstract the IP address as a `Nat` since IP-layer
-    details are out of scope. RFC 793 §2.7: "a pair of sockets uniquely
-    identifies each connection." -/
+/-- A socket address (address + port). RFC 9293 §3.1. -/
 structure SocketAddr where
-  addr : Nat
+  addr : Ipv4Addr
   port : Port
-deriving DecidableEq, Repr
+deriving DecidableEq, Repr, Inhabited
 
--- ============================================================================
--- Segment Header — RFC 793 §3.1
--- ============================================================================
-
-/-- Control bits in the TCP header. RFC 793 §3.1:
-    URG, ACK, PSH, RST, SYN, FIN (6 bits). -/
+/-- RFC 9293 §3.1 control bits. CWR/ECE are modeled for wire compatibility
+    but ECN negotiation is out of scope and ignored by the endpoint. -/
 structure ControlBits where
+  cwr : Bool := false
+  ece : Bool := false
   urg : Bool := false
   ack : Bool := false
   psh : Bool := false
@@ -43,54 +39,64 @@ structure ControlBits where
   fin : Bool := false
 deriving DecidableEq, Repr, Inhabited
 
-/-- A TCP segment (header + data). Models the relevant fields from
-    RFC 793 §3.1. Wire-format fields (checksum, data offset, reserved bits,
-    options, padding) are omitted — they concern encoding, not protocol logic.
+/-- Maximum data payload of a TCP-over-IPv4 segment (65535 - 20 - 20). -/
+def maxPayload : Nat := 65495
 
-    RFC 793 §3.1: "TCP Header Format"
-    - Source Port (16 bits)
-    - Destination Port (16 bits)
-    - Sequence Number (32 bits)
-    - Acknowledgment Number (32 bits)
-    - Control Bits (6 bits: URG, ACK, PSH, RST, SYN, FIN)
-    - Window (16 bits)
-    - Urgent Pointer (16 bits)
-    - Data -/
+/-- An abstract TCP datagram handed between TCP and IP: pseudo-header IP
+    endpoints plus decoded header fields. Only the MSS option (MUST-14) affects
+    base semantics and is surfaced here; unimplemented options are ignored on
+    receive (MUST-6) by the codec. -/
 structure Segment where
-  srcPort : Port
-  dstPort : Port
-  seq     : SeqNum
-  ackNum  : SeqNum
+  srcAddr : Ipv4Addr := 0
+  dstAddr : Ipv4Addr := 0
+  srcPort : Port := 0
+  dstPort : Port := 0
+  seq     : SeqNum := ⟨0⟩
+  ackNum  : SeqNum := ⟨0⟩
   ctl     : ControlBits := {}
-  window  : UInt16
+  window  : UInt16 := 0
   urgPtr  : UInt16 := 0
+  mss     : Option UInt16 := none
   data    : List UInt8 := []
-deriving Repr, BEq
-
-instance : Inhabited Segment where
-  default := { srcPort := 0, dstPort := 0, seq := ⟨0⟩, ackNum := ⟨0⟩, window := 0 }
+deriving DecidableEq, Repr, Inhabited
 
 namespace Segment
 
-/-- Segment length including SYN and FIN contributions to sequence space.
-    RFC 793 §3.3: "SEG.LEN = the number of octets occupied by the data in
-    the segment (counting SYN and FIN)."
+/-- SEG.LEN: data octets plus implicit SYN and FIN space (RFC 9293 §3.4).
+    Returned as `Nat` to avoid silent truncation; use `len` for `UInt32`. -/
+def lenNat (seg : Segment) : Nat :=
+  seg.data.length + (if seg.ctl.syn then 1 else 0) + (if seg.ctl.fin then 1 else 0)
 
-    SYN and FIN each occupy one sequence number. -/
-def len (seg : Segment) : UInt32 :=
-  let dataLen : UInt32 := seg.data.length.toUInt32
-  let synLen  : UInt32 := if seg.ctl.syn then 1 else 0
-  let finLen  : UInt32 := if seg.ctl.fin then 1 else 0
-  dataLen + synLen + finLen
+def len (seg : Segment) : UInt32 := UInt32.ofNat seg.lenNat
+
+/-- A segment whose length fits in standard IPv4 and in the $2^{31}$ half-space. -/
+def WellSized (seg : Segment) : Prop := seg.data.length ≤ maxPayload
+
+theorem lenNat_le_of_wellSized {seg : Segment} (h : seg.WellSized) :
+    seg.lenNat ≤ 65497 := by
+  unfold WellSized maxPayload at h
+  unfold lenNat
+  cases seg.ctl.syn <;> cases seg.ctl.fin <;> simp <;> omega
+
+theorem len_toNat_of_wellSized {seg : Segment} (h : seg.WellSized) :
+    seg.len.toNat = seg.lenNat := by
+  have hb := lenNat_le_of_wellSized h
+  simp [len]
+  omega
+
+/-- End sequence number `SEG.SEQ + SEG.LEN`. -/
+def endSeq (seg : Segment) : SeqNum := seg.seq.add seg.len
+
+/-- Absolute urgent pointer `SEG.SEQ + urgPtr` (first octet after urgent data,
+    MUST-62 / RFC 6093). Meaningful iff `ctl.urg`. -/
+def up (seg : Segment) : SeqNum := seg.seq.add seg.urgPtr.toUInt32
+
+def src (seg : Segment) : SocketAddr := ⟨seg.srcAddr, seg.srcPort⟩
+def dst (seg : Segment) : SocketAddr := ⟨seg.dstAddr, seg.dstPort⟩
 
 end Segment
 
--- ============================================================================
--- TCP State — RFC 793 §3.2
--- ============================================================================
-
-/-- The eleven TCP connection states plus CLOSED.
-    RFC 793 §3.2, Figure 6 (TCP Connection State Diagram). -/
+/-- Connection states of RFC 9293 §3.3.2 Figure 5, plus CLOSED. -/
 inductive TcpState where
   | Closed
   | Listen
@@ -103,96 +109,55 @@ inductive TcpState where
   | Closing
   | LastAck
   | TimeWait
-deriving DecidableEq, Repr
+deriving DecidableEq, Repr, Inhabited
 
--- ============================================================================
--- Transmission Control Block (TCB) — RFC 793 §3.2
--- ============================================================================
-
-/-- The Transmission Control Block stores the per-connection variables.
-    RFC 793 §3.2: "Among the variables stored in the TCB are the local and
-    remote socket numbers, the security and precedence of the connection,
-    pointers to the user's send and receive buffers, pointers to the
-    retransmit queue..."
-
-    We model the sequence-number and window variables. Security/precedence
-    are omitted per design decision D9. Buffers and queues live on
-    `TcpEndpoint` (see `Tcp/State.lean`). -/
-structure Tcb where
-  /-- Oldest unacknowledged sequence number. RFC 793 §3.2: SND.UNA -/
-  sndUna : SeqNum
-  /-- Next sequence number to send. RFC 793 §3.2: SND.NXT -/
-  sndNxt : SeqNum
-  /-- Send window size. RFC 793 §3.2: SND.WND -/
-  sndWnd : UInt16
-  /-- Send urgent pointer. RFC 793 §3.2: SND.UP -/
-  sndUp  : SeqNum
-  /-- Segment sequence number used for last window update. RFC 793 §3.2: SND.WL1 -/
-  sndWl1 : SeqNum
-  /-- Segment ack number used for last window update. RFC 793 §3.2: SND.WL2 -/
-  sndWl2 : SeqNum
-  /-- Initial send sequence number. RFC 793 §3.2: ISS -/
-  iss    : SeqNum
-  /-- Next sequence number expected on incoming segments. RFC 793 §3.2: RCV.NXT -/
-  rcvNxt : SeqNum
-  /-- Receive window size. RFC 793 §3.2: RCV.WND -/
-  rcvWnd : UInt16
-  /-- Receive urgent pointer. RFC 793 §3.2: RCV.UP -/
-  rcvUp  : SeqNum
-  /-- Initial receive sequence number. RFC 793 §3.2: IRS -/
-  irs    : SeqNum
-deriving Repr
-
--- ============================================================================
--- User Interface Types — RFC 793 §3.8
--- ============================================================================
-
-/-- Whether an OPEN call is active (initiate connection) or passive (listen).
-    RFC 793 §3.8: "The OPEN call specifies whether connection establishment
-    is to be actively pursued, or to be passively waited for." -/
+/-- RFC 9293 §3.10.1: active vs passive OPEN. -/
 inductive OpenMode where
-  | Active
-  | Passive
+  | Active (remote : SocketAddr)
+  | Passive (remote : Option SocketAddr)
 deriving DecidableEq, Repr
 
-/-- User calls to TCP. RFC 793 §3.8 defines the user/TCP interface:
-    OPEN, SEND, RECEIVE, CLOSE, ABORT, STATUS. -/
-inductive UserCall where
-  /-- OPEN: establish connection. RFC 793 §3.8 -/
-  | Open (mode : OpenMode) (iss : SeqNum)
-  /-- SEND: enqueue data for transmission. RFC 793 §3.8 -/
-  | Send (data : List UInt8)
-  /-- RECEIVE: request delivery of received data. RFC 793 §3.8 -/
-  | Receive
-  /-- CLOSE: initiate graceful close. RFC 793 §3.8 -/
-  | Close
-  /-- ABORT: destroy connection immediately. RFC 793 §3.8 -/
-  | Abort
-  /-- STATUS: query connection state. RFC 793 §3.8 -/
-  | Status
-deriving Repr
+/-- Default IPv4 send MSS when peer sends no MSS option (MUST-15). -/
+def defaultMss : UInt16 := 536
 
-/-- Timeout event types. RFC 793 §3.9 specifies three timeout-driven
-    behaviors. -/
+/-- Timeout/internal timer events. -/
 inductive TimeoutKind where
-  /-- User timeout: the connection has been idle too long. -/
   | UserTimeout
-  /-- Retransmission timeout: resend unacknowledged data. -/
   | Retransmission
-  /-- TIME-WAIT timeout: 2×MSL has elapsed. -/
+  /-- Persist / zero-window-probe / SWS-override timer (§3.8.6.1, §3.8.6.2.1). -/
+  | Persist
   | TimeWait
 deriving DecidableEq, Repr
 
-/-- Responses returned to the user from TCP calls. -/
-inductive UserResponse where
-  /-- Success. -/
-  | Ok
-  /-- Error with a description. -/
-  | Error (msg : String)
-  /-- Data delivered to user (from RECEIVE). -/
-  | Data (bytes : List UInt8)
-  /-- Connection state info (from STATUS). -/
-  | StateInfo (state : TcpState)
-deriving Repr
+/-- Typed error codes for user calls and async signals. -/
+inductive TcpError where
+  | doesNotExist
+  | alreadyExists
+  | remoteUnspecified
+  | insufficientResources
+  | connectionClosing
+  | connectionRefused
+  | connectionReset
+  | timedOut
+  | wouldBlock
+  | badParameter
+deriving DecidableEq, Repr
+
+/-- Asynchronous signals from TCP to the upper layer during segment or
+    timeout processing. -/
+inductive Signal where
+  | established
+  | connectionClosing
+  | connectionRefused
+  | connectionReset
+  | timedOut
+  | urgentData
+deriving DecidableEq, Repr
+
+/-- Result wrapper for user calls that return a value of type `α` or an error. -/
+inductive TcpResult (α : Type) where
+  | ok (val : α)
+  | err (e : TcpError)
+deriving DecidableEq, Repr
 
 end Tcp

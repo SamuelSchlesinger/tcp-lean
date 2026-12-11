@@ -1,0 +1,20 @@
+# Declarative VDec decompilation configuration for `VerifiedLibraries/RustStd`.
+
+base_dir = "../.."
+atoms = "Generated/RustStdAtoms.lean"
+out_dir = "Generated"
+
+[[fn]]
+atom = "rNvNtNtNtNtCs2kXltWtc1W_4core5slice4sort6stable5drift11sqrt_approx"
+fn_name = "sqrtApprox"
+out = "SqrtApproxDecomp.lean"
+
+[[fn]]
+atom = "rNvXsd_NtNtNtCs2kXltWtc1W_4core3fmt3num3impyNtB9_7Display3fmt"
+fn_name = "displayUsize"
+out = "DisplayUsizeDecomp.lean"
+
+[[fn]]
+atom = "rNvNtNtCs2kXltWtc1W_4core5slice6memchr14memchr_aligned"
+fn_name = "memchrAligned"
+out = "MemchrAlignedDecomp.lean"

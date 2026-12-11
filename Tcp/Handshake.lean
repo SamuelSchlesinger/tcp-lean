@@ -1,158 +1,91 @@
-import Tcp.SeqNum
-import Tcp.Types
 import Tcp.State
 
 /-!
-# Three-Way Handshake Correctness
+# Handshake Correctness
 
-Correctness theorems for TCP connection establishment per RFC 793 §3.4.
-
-This module proves that the three-way handshake (SYN → SYN-ACK → ACK)
-correctly transitions both endpoints from CLOSED/LISTEN to ESTABLISHED
-with synchronized sequence numbers. It also covers simultaneous open
-(both endpoints in SYN-SENT), old-duplicate-SYN recovery, and half-open
-connection detection via RST.
-
-Key theorems:
-- `threeWayHandshake_correct`: normal active/passive open reaches ESTABLISHED
-  (for arbitrary ISS values)
-- `syn_occupies_sequence_space`: SND.NXT = ISS + 1 after SYN
+Symbolic (arbitrary ISS and valid configs/addresses) correctness of the
+three-way handshake (§3.5 Figure 6) and simultaneous open (Figure 7). Note
+that simultaneous open requires the Appendix A.2 `ackSalvage` processing on
+the third flight: each SYN-ACK's sequence space was already consumed by the
+crossing bare SYN and is strictly before `RCV.NXT`.
 -/
 
-namespace Tcp
+set_option autoImplicit false
+set_option linter.unusedSimpArgs false
 
+namespace Tcp
 open SeqNum
 
--- ============================================================================
--- Basic open and SYN properties
--- ============================================================================
+def validCfg (c : OpenConfig) : Prop :=
+  c.rcvBufCap ≠ 0 ∧ c.sndBufCap ≠ 0
 
-/-- After A performs active OPEN from CLOSED, A is in SYN-SENT.
-    RFC 793 §3.9 OPEN Call, CLOSED + active. -/
-theorem activeOpen_synSent (issA : SeqNum) :
-    (processOpen {} (.Active) issA).endpoint.state = .SynSent := by
-  simp [processOpen, freshTcb]
+theorem threeWayHandshake_correct
+    (cfgA cfgB : OpenConfig) (issA issB : SeqNum)
+    (hva : validCfg cfgA) (hvb : validCfg cfgB) :
+    let ra1 := (handleOpen {} cfgA (.Active ⟨cfgB.localAddr, cfgB.localPort⟩) issA).1
+    let rb0 := (handleOpen {} cfgB (.Passive none) ⟨0⟩).1
+    let rb1 := handleSegment rb0.ep ra1.segs.head! issB
+    let ra2 := handleSegment ra1.ep rb1.segs.head!
+    let ackOpt := pollOutput ra2.ep
+    let rb2 := handleSegment rb1.ep (ackOpt.getD (ra2.ep, default)).2
+    ra1.segs.length = 1 ∧ rb0.segs = [] ∧ rb1.segs.length = 1 ∧ ra2.segs = [] ∧
+    ra2.ep.state = .Established ∧
+    rb2.ep.state = .Established ∧
+    ra2.ep.irs = issB ∧ rb2.ep.irs = issA ∧
+    ra2.ep.synAcked = true ∧ rb2.ep.synAcked = true ∧
+    ra2.ep.sndUna = issA.add 1 ∧ ra2.ep.rcvNxt = issB.add 1 ∧
+    rb2.ep.sndUna = issB.add 1 ∧ rb2.ep.rcvNxt = issA.add 1 ∧
+    ackOpt.isSome = true ∧
+    (ackOpt.getD (ra2.ep, default)).1.state = .Established := by
+  have har : (cfgA.rcvBufCap == 0) = false := beq_eq_false_iff_ne.mpr hva.1
+  have has : (min cfgA.sndBufCap maxSndBuf == 0) = false := by
+    apply beq_eq_false_iff_ne.mpr; have := hva.2; unfold maxSndBuf; omega
+  have hbr : (cfgB.rcvBufCap == 0) = false := beq_eq_false_iff_ne.mpr hvb.1
+  have hbs : (min cfgB.sndBufCap maxSndBuf == 0) = false := by
+    apply beq_eq_false_iff_ne.mpr; have := hvb.2; unfold maxSndBuf; omega
+  have hbgt : 0 < cfgB.rcvBufCap.toUInt32 := by have := hvb.1; revert this; grind
+  have hbrb : (cfgB.rcvBufCap.toUInt32 == 0) = false := by revert hbgt; grind
+  simp [handleOpen, har, has, hbr, hbs, handleSegment, connMatch, mkSeg,
+    handleListen, handleSynSent, process678, stepUrg, stepText, stepFin,
+    handleOtherwise, processAckOn, finishAck, stAckNext,
+    segmentAcceptable, Segment.len, Segment.lenNat, inRange,
+    ackNew, advanceAck, forceWnd, hbgt, hbrb,
+    pollOutput, pollDataAmt, stateCanOutput, maxPayload, beq_self_eq_true,
+    le_refl, lt_add_one, List.head!, Option.getD]
 
-/-- Active OPEN emits exactly one segment (the SYN). -/
-theorem activeOpen_emits_syn (issA : SeqNum) :
-    (processOpen {} (.Active) issA).segments.length = 1 := by
-  simp [processOpen, freshTcb, mkSegment]
-
-/-- SYN occupies one sequence number: after sending SYN, SND.NXT = ISS + 1.
-    RFC 793 §3.3: "the SYN is considered to occur before the first actual
-    data octet." -/
-theorem syn_occupies_sequence_space (issA : SeqNum) :
-    (processOpen {} (.Active) issA).endpoint.tcb.sndNxt = issA.add 1 := by
-  simp [processOpen, freshTcb]
-
-/-- Passive OPEN from CLOSED enters LISTEN.
-    RFC 793 §3.9 OPEN Call, CLOSED + passive. -/
-theorem passiveOpen_listen (iss : SeqNum) :
-    (processOpen {} (.Passive) iss).endpoint.state = .Listen := by
-  simp [processOpen, freshTcb]
-
-/-- When a SYN arrives at a LISTEN endpoint, it transitions to SYN-RECEIVED.
-    RFC 793 §3.9 SEGMENT ARRIVES, LISTEN, step 3 (SYN). -/
-theorem syn_at_listen_enters_synReceived (issB : SeqNum) (syn : Segment)
-    (hSyn : syn.ctl.syn = true) (hNoRst : syn.ctl.rst = false)
-    (hNoAck : syn.ctl.ack = false) :
-    let listenEp := (processOpen {} (.Passive) issB).endpoint
-    let result := processSegmentListen listenEp syn issB
-    result.endpoint.state = .SynReceived := by
-  simp [processOpen, freshTcb, processSegmentListen, hSyn, hNoRst, hNoAck]
-
-/-- The IRS recorded after SYN arrival equals the SYN's sequence number. -/
-theorem syn_at_listen_records_irs (issB : SeqNum) (syn : Segment)
-    (hSyn : syn.ctl.syn = true) (hNoRst : syn.ctl.rst = false)
-    (hNoAck : syn.ctl.ack = false) :
-    let listenEp := (processOpen {} (.Passive) issB).endpoint
-    let result := processSegmentListen listenEp syn issB
-    result.endpoint.tcb.irs = syn.seq := by
-  simp [processOpen, freshTcb, processSegmentListen, hSyn, hNoRst, hNoAck]
-
--- ============================================================================
--- Three-Way Handshake — RFC 793 §3.4, Figure 7 (Symbolic)
--- ============================================================================
-
-/-- Full three-way handshake correctness for arbitrary ISS values.
-
-    RFC 793 §3.4, Figure 7:
-    ```
-    TCP A                                             TCP B
-    CLOSED                                            LISTEN
-    SYN-SENT    --> <SEQ=issA><CTL=SYN>            --> SYN-RECEIVED
-    ESTABLISHED <-- <SEQ=issB><ACK=issA+1><CTL=SYN,ACK> <-- SYN-RECEIVED
-    ESTABLISHED --> <SEQ=issA+1><ACK=issB+1><CTL=ACK>   --> ESTABLISHED
-    ``` -/
-theorem threeWayHandshake_correct (issA issB : SeqNum) :
-    let openA := processOpen {} (.Active) issA
-    let synSeg := openA.segments.head!
-    let listenB := (processOpen {} (.Passive) issB).endpoint
-    let step2 := processSegmentListen listenB synSeg issB
-    let synAckSeg := step2.segments.head!
-    let step3 := processSegmentSynSent openA.endpoint synAckSeg
-    let ackSeg := step3.segments.head!
-    let step4 := processSegmentOtherwise step2.endpoint ackSeg
-    -- Both ESTABLISHED
-    step3.endpoint.state = .Established ∧
-    step4.endpoint.state = .Established ∧
-    -- Sequence numbers synchronized: each side's IRS = other's ISS
-    step3.endpoint.tcb.irs = issB ∧
-    step4.endpoint.tcb.irs = issA := by
-  -- Pass 1: unfold all processing functions to expose SeqNum operations
-  simp only [processOpen, freshTcb, mkSegment, processSegmentListen,
-    processSegmentSynSent, processSegmentOtherwise, pipelinePreAck,
-    pipelineAck, pipelinePostAck, pipelineAckReject,
-    ackUpdate, ackAdvanceTcb, windowUpdateTcb,
-    pipelineUrg, pipelineText, pipelineFin,
-    segmentAcceptable, defaultRcvWnd, List.head!, List.isEmpty,
-    Nat.toUInt32, SeqNum.add, Segment.len, removeAcked, closedEndpoint]
-  -- Pass 2: resolve SeqNum comparisons via modular arithmetic
-  simp [SeqNum.lt, SeqNum.le, SeqNum.halfSpace, UInt32.add_sub_self]
-
-/-- In simultaneous open, receiving a SYN (no ACK) in SYN-SENT enters
-    SYN-RECEIVED (not ESTABLISHED).
-    RFC 793 §3.9 SEGMENT ARRIVES, SYN-SENT, step 4: "Otherwise, enter
-    SYN-RECEIVED". -/
-theorem simultaneousOpen_enters_synReceived (issA issB : SeqNum) :
-    let openA := processOpen {} (.Active) issA
-    let synB := (processOpen {} (.Active) issB).segments.head!
-    -- A (SYN-SENT) receives B's SYN (no ACK) → SYN-RECEIVED
-    let stepA := processSegmentSynSent openA.endpoint synB
-    stepA.endpoint.state = .SynReceived := by
-  simp only [processOpen, freshTcb, mkSegment, processSegmentSynSent,
-    defaultRcvWnd, List.head!, SeqNum.add]
-  simp [SeqNum.lt, SeqNum.halfSpace]
-
--- ============================================================================
--- Old Duplicate SYN Recovery — RFC 793 §3.4, Figure 9
--- ============================================================================
-
-/-- When a RST arrives at SYN-RECEIVED that originated from LISTEN (passive),
-    the endpoint returns to LISTEN.
-    RFC 793 §3.9 second check, SYN-RECEIVED with passive open mode. -/
-theorem rst_synReceived_passive_returns_to_listen (ep : TcpEndpoint)
-    (rst : Segment)
-    (hState : ep.state = .SynReceived)
-    (hMode : ep.openMode = some .Passive)
-    (hRst : rst.ctl.rst = true)
-    (hAcceptable : segmentAcceptable ep.tcb rst = true) :
-    (processSegmentOtherwise ep rst).endpoint.state = .Listen := by
-  simp [processSegmentOtherwise, pipelinePreAck, hAcceptable, hRst, hState, hMode]
-
--- ============================================================================
--- Half-Open Connection Detection — RFC 793 §3.4, Figures 10-11
--- ============================================================================
-
-/-- When a RST arrives at ESTABLISHED with acceptable sequence number,
-    the connection is aborted.
-    RFC 793 §3.9 second check, ESTABLISHED: "enter CLOSED state, delete TCB". -/
-theorem rst_established_aborts (ep : TcpEndpoint)
-    (rst : Segment)
-    (hState : ep.state = .Established)
-    (hRst : rst.ctl.rst = true)
-    (hAcceptable : segmentAcceptable ep.tcb rst = true) :
-    (processSegmentOtherwise ep rst).endpoint.state = .Closed := by
-  simp [processSegmentOtherwise, pipelinePreAck, hAcceptable, hRst, hState, closedEndpoint]
+theorem simultaneousOpen_correct
+    (cfgA cfgB : OpenConfig) (issA issB : SeqNum)
+    (hva : validCfg cfgA) (hvb : validCfg cfgB) :
+    let ra1 := (handleOpen {} cfgA (.Active ⟨cfgB.localAddr, cfgB.localPort⟩) issA).1
+    let rb1 := (handleOpen {} cfgB (.Active ⟨cfgA.localAddr, cfgA.localPort⟩) issB).1
+    let ra2 := handleSegment ra1.ep rb1.segs.head!
+    let rb2 := handleSegment rb1.ep ra1.segs.head!
+    let ra3 := handleSegment ra2.ep rb2.segs.head!
+    let rb3 := handleSegment rb2.ep ra2.segs.head!
+    ra2.ep.state = .SynReceived ∧ rb2.ep.state = .SynReceived ∧
+    ra3.ep.state = .Established ∧ rb3.ep.state = .Established ∧
+    ra3.ep.irs = issB ∧ rb3.ep.irs = issA ∧
+    ra3.ep.synAcked = true ∧ rb3.ep.synAcked = true ∧
+    ra3.ep.sndUna = issA.add 1 ∧ ra3.ep.rcvNxt = issB.add 1 ∧
+    rb3.ep.sndUna = issB.add 1 ∧ rb3.ep.rcvNxt = issA.add 1 := by
+  have har : (cfgA.rcvBufCap == 0) = false := beq_eq_false_iff_ne.mpr hva.1
+  have has : (min cfgA.sndBufCap maxSndBuf == 0) = false := by
+    apply beq_eq_false_iff_ne.mpr; have := hva.2; unfold maxSndBuf; omega
+  have hbr : (cfgB.rcvBufCap == 0) = false := beq_eq_false_iff_ne.mpr hvb.1
+  have hbs : (min cfgB.sndBufCap maxSndBuf == 0) = false := by
+    apply beq_eq_false_iff_ne.mpr; have := hvb.2; unfold maxSndBuf; omega
+  have hbgt : 0 < cfgB.rcvBufCap.toUInt32 := by have := hvb.1; revert this; grind
+  have hagt : 0 < cfgA.rcvBufCap.toUInt32 := by have := hva.1; revert this; grind
+  have hbrb : (cfgB.rcvBufCap.toUInt32 == 0) = false := by revert hbgt; grind
+  have harb : (cfgA.rcvBufCap.toUInt32 == 0) = false := by revert hagt; grind
+  have hba : ∀ s : SeqNum, (s.add 1).val - s.val = 1 := by intro s; seq_decide
+  have hbn : ∀ s : SeqNum, s.val - (s.add 1).val = 0xFFFFFFFF := by intro s; seq_decide
+  have hle : ∀ w : UInt16, ¬ 0xFFFFFFFF < w.toUInt32 := by intro w; grind
+  simp [handleOpen, har, has, hbr, hbs, handleSegment, connMatch, mkSeg,
+    handleSynSent, process678, stepUrg, stepText, stepFin, lt_irrefl,
+    handleOtherwise, processAckOn, finishAck, stAckNext,
+    segmentAcceptable, Segment.endSeq, Segment.len, Segment.lenNat, inRange,
+    ackNew, advanceAck, forceWnd, hbgt, hagt, hbrb, harb, hba, hbn, hle,
+    maxPayload, beq_self_eq_true, le_refl, lt_add_one, List.head!]
 
 end Tcp

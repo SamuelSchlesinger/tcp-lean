@@ -2,468 +2,562 @@
 
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\DisableLigatures[-]{encoding=T1,family=tt*}
 \usepackage{amsmath,amssymb,amsthm}
-\usepackage{hyperref}
 \usepackage[margin=1in]{geometry}
-\usepackage{listings}
+\usepackage{booktabs}
 \usepackage{xcolor}
-
-\lstset{
-  basicstyle=\ttfamily\small,
-  keywordstyle=\color{blue}\bfseries,
-  commentstyle=\color{gray},
-  breaklines=true,
-  frame=single,
-  language={}
-}
+\usepackage[
+  colorlinks=true,
+  linkcolor=blue!55!black,
+  citecolor=blue!55!black,
+  urlcolor=blue!55!black,
+  pdftitle={A Lean 4 Formalization of TCP with Rust/AArch64 Binary Refinement},
+  pdfauthor={Samuel Schlesinger}
+]{hyperref}
 
 \theoremstyle{definition}
 \newtheorem{definition}{Definition}[section]
+\theoremstyle{plain}
 \newtheorem{theorem}{Theorem}[section]
 \newtheorem{lemma}[theorem]{Lemma}
 
-\title{A Formal Verification of TCP (RFC~793) in Lean~4}
+\newcommand{\lnm}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\st}[1]{\textup{\textsc{#1}}}
+
+\title{A Lean~4 Formalization of TCP with\\Rust/AArch64 Binary Refinement via \texttt{arm64-semantics}}
 \author{Samuel Schlesinger}
-\date{\today}
+\date{December 2026}
 
+\sloppy
 \begin{document}
-
 \maketitle
 
 \begin{abstract}
-We present a machine-checked formalization of the Transmission Control
-Protocol as specified in RFC~793. Using the Lean~4 theorem prover, we model
-the TCP state machine, define segment acceptability predicates over modular
-32-bit sequence number arithmetic, and prove correctness properties of
-connection establishment (three-way handshake), graceful teardown, and global
-safety invariants including an unconditional system invariant, send window
-bounds, and sequence number monotonicity. We prove that reaching ESTABLISHED
-state requires segment delivery from SYN-SENT or SYN-RECEIVED---the states
-produced by the three-way handshake. The formalization uses a two-endpoint
-system model with an explicit network, capturing reordering, loss, and
-duplication. All theorems are verified by Lean's kernel with zero uses of
-\texttt{sorry}---if the code typechecks, the proofs hold.
+We present \texttt{tcp-lean}, a machine-checked, \texttt{sorry}-free Lean~4
+formalization of the Transmission Control Protocol following
+RFC~9293~\cite{rfc9293} (STD~7, obsoleting RFC~793~\cite{rfc793}), incorporating
+RFC~1122~\cite{rfc1122} MSS and silly-window-syndrome rules and
+RFC~5961~\cite{rfc5961} blind in-window attack mitigations. The specification
+and proof suite cover circular 32-bit sequence-number arithmetic, segment and
+ACK acceptability, an IPv4 wire codec with ones'-complement pseudo-header
+checksums and round-trip correctness, symbolic three-way and simultaneous-open
+handshakes, teardown and RFC~5961 challenge-ACK properties, unconditional
+preservation of a 16-field endpoint well-formedness invariant under arbitrary
+incoming segments and network faults, and an end-to-end unidirectional stream
+prefix-safety theorem guaranteeing ordered, gap-free, duplicate-free delivery
+despite reordering, duplication, loss, retransmission, and adversarial reverse
+traffic into the sender.
+
+We further provide a custom \texttt{no\_std} Rust implementation cross-compiled
+to AArch64 and prove, using Google DeepMind's
+\texttt{arm64-semantics}~\cite{arm64sem} (vendored from the public Signal
+verification repository), framed total-correctness separation-logic
+\lnm{subroutine_ok} contracts showing that all eight stateful TCP operations
+refine the pure Lean semantics over the trusted \lnm{Program.pureMem} machine
+model, together with non-vacuity and byte-level encoding injectivity theorems.
+Every top-level theorem depends solely on Lean's three standard axioms:
+\texttt{propext}, \texttt{Classical.choice}, and \texttt{Quot.sound}.
 \end{abstract}
 
 \tableofcontents
 
 \section{Introduction}
-\label{sec:introduction}
 
-The Transmission Control Protocol (TCP) is the foundation of reliable
-communication on the Internet. Originally specified by Postel~\cite{rfc793},
-TCP provides ordered, reliable, byte-stream delivery over an unreliable
-network. Despite its ubiquity, TCP's specification is given in informal prose,
-and subtle corner cases---simultaneous open, old duplicate SYN recovery,
-half-open connection detection, FIN-with-data---have historically been sources
-of implementation bugs.
+TCP event processing (RFC~9293 \S3.10) combines many subtle, interacting edge
+cases: modular 32-bit comparisons near the $2^{31}$ half-space boundary,
+partial overlap of retransmitted or zero-window-probe segments with
+\texttt{RCV.NXT}, logical sequence space consumed by \texttt{SYN} and
+\texttt{FIN}, deferred \texttt{FIN} transmission behind queued user data
+(including \texttt{CLOSE} issued during \st{Syn-Received}), window-update
+gating relative to RFC~5961 ACK-range checks, and Appendix~A.2 ACK salvage
+required for simultaneous open. Historical prose errata in
+RFC~793~\cite{rfc793}---such as the inclusive ACK lower bound in
+\st{Syn-Received}, the \st{Close-Wait} $+$ \texttt{CLOSE} $\to$ \st{Closing}
+discrepancy, and ambiguous urgent-pointer semantics---make formalizing against
+the consolidated RFC~9293 standard and checking both protocol-level properties
+and compiled machine code especially valuable. Whereas Bishop
+et~al.~\cite{bishop2005} built a HOL4 specification for conformance testing of
+existing OS TCP stacks, \texttt{tcp-lean} focuses on an executable reference
+semantics paired with deductive safety proofs and a verified AArch64 binary.
 
-This work presents a machine-checked formalization of TCP in Lean~4. Our
-contributions are:
+The repository consists of two Lean~4.35.0 Lake packages (with no Mathlib
+dependency): the standalone pure formalization in \texttt{Tcp/}
+($\approx 3.8$k lines) and the binary refinement package in \texttt{impl/}
+($\approx 8.8$k lines including generated decompilation output), backed by the
+vendored \texttt{arm64-semantics} v0.80.0 and \texttt{iris-lean} libraries.
+
+\section{Sequence Numbers and Acceptability}
+
+\paragraph{Circular arithmetic (\texttt{Tcp/SeqNum.lean}).}
+\lnm{SeqNum} wraps a \texttt{UInt32}. Standard \texttt{LT} and \texttt{LE}
+typeclass instances are deliberately omitted because circular half-space
+comparison is not globally transitive. Writing $\mathit{hs} = 2^{31}$
+(\lnm{halfSpace}) and performing subtraction modulo $2^{32}$:
+\[
+  \mathrm{le}(a,b) := (b - a) < \mathit{hs}, \quad
+  \mathrm{lt}(a,b) := 0 < (b - a) \land (b - a) < \mathit{hs}, \quad
+  \mathrm{inRange}(\ell, x, \mathit{sz}) := (x - \ell) < \mathit{sz}.
+\]
+Note that \lnm{lt} matches RFC~1982 (equivalently \texttt{((int32\_t)(b - a)) > 0}):
+antipodal points with $b - a = 2^{31}$ are incomparable. A \lnm{seq_decide}
+tactic macro (targeted \texttt{simp only} followed by \texttt{grind}) proves
+irreflexivity, asymmetry, antisymmetry, bounded transitivity (\lnm{lt_trans},
+\lnm{le_trans}), trichotomy away from $b - a = \mathit{hs}$
+(\lnm{lt_trichotomy}), \lnm{not_le_iff}, \lnm{inRange_iff_le_lt} (for
+$\mathit{sz} < \mathit{hs}$), and \lnm{diff_add_diff}. We avoid
+\texttt{bv\_decide} so that no native-evaluation axioms enter any proof.
+
+\paragraph{Segment and ACK acceptability (\texttt{Tcp/Acceptability.lean}).}
+RFC~9293 \S3.10.7.4 Table~6 is formalized literally as \lnm{acceptableTable}.
+Because the literal endpoint check omits segments that completely envelop a
+smaller receive window, and rejects nonzero-length zero-window probes covering
+\texttt{RCV.NXT}, our endpoint uses the overlap-based predicate
+\lnm{segmentAcceptable}. For $\mathit{segLen} = 0$, it checks
+$\mathit{segSeq} = \mathit{rcvNxt}$ when $w = 0$ and
+$\mathrm{inRange}(\mathit{rcvNxt}, \mathit{segSeq}, w)$ otherwise. For
+$\mathit{segLen} > 0$, it sets $\mathit{effW} := 1$ if $w = 0$ else $w$
+(admitting probes covering \texttt{RCV.NXT} per MUST-66 so control fields are
+processed while text trimming accepts zero bytes) and checks
+$\mathrm{inRange}(\mathit{rcvNxt}, \mathit{segSeq}, \mathit{effW}) \lor
+\mathrm{inRange}(\mathit{segSeq}, \mathit{rcvNxt}, \mathit{segLen})$.
+
+\begin{theorem}[\lnm{acceptableTable_implies_segmentAcceptable}, \lnm{segmentAcceptable_nonzero_iff}]
+Every segment accepted by \lnm{acceptableTable} is accepted by
+\lnm{segmentAcceptable}. Moreover, for all $\mathit{segLen} \neq 0$ and
+$\mathit{rcvWnd} \neq 0$,
+\[
+  \mathrm{segmentAcceptable}(rn, w, ss, sl) = \mathrm{true}
+  \;\iff\;
+  \exists\, o : \mathrm{UInt32},\; o < sl \land \mathrm{inRange}(rn, ss + o, w) = \mathrm{true}.
+\]
+\end{theorem}
+
+Three ACK predicates govern the fifth check: \lnm{ackNew}
+($\mathrm{lt}(\mathit{una}, \mathit{ack}) \land \mathrm{le}(\mathit{ack}, \mathit{nxt})$,
+strict lower bound per RFC~9293), \lnm{ackValid}
+($\mathrm{le}(\mathit{una}, \mathit{ack}) \land \mathrm{le}(\mathit{ack}, \mathit{nxt})$,
+allowing duplicate-ACK window updates), and \lnm{ackIn5961Range}
+($\mathrm{le}(\mathit{una} - \mathit{maxWnd}, \mathit{ack}) \land
+\mathrm{le}(\mathit{ack}, \mathit{nxt})$, RFC~5961 \S5).
+\lnm{ackNew_implies_valid} holds unconditionally, and
+\lnm{ackValid_implies_5961} holds whenever
+$\mathrm{diff}(n, u) < \mathit{hs} - \mathit{mw}$ (satisfied by every
+well-formed endpoint, since in-flight length is at most $2^{26} + 2$).
+
+\section{Types and Wire Codec}
+
+In \texttt{Tcp/Types.lean}, \lnm{Segment} records the IPv4 address/port
+4-tuple, sequence and acknowledgment numbers, eight \lnm{ControlBits}
+(\texttt{CWR} and \texttt{ECE} are carried on the wire and ignored by the
+endpoint), window, urgent pointer, optional MSS (\texttt{Option UInt16}), and
+payload (\texttt{List UInt8}). \lnm{WellSized} asserts
+$|\mathit{data}| \le \mathit{maxPayload} = 65495$ ($65535 - 20 - 20$). The
+absolute urgent pointer \lnm{Segment.up} is $\mathit{seq} + \mathit{urgPtr}$,
+pointing to the first octet following the urgent data (MUST-62).
+
+\texttt{Tcp/Codec.lean} (namespace \texttt{Tcp.Codec}) implements big-endian
+\lnm{encode} and \lnm{decode} (20-byte base header, or 24 bytes with MSS),
+the IPv4 pseudo-header ones'-complement checksum \lnm{tcpChecksum} via
+\lnm{wordSum} and closed-form \lnm{foldCarry} ($0$ if $s = 0$, else
+$((s - 1) \bmod 65535) + 1$, proved invariant under single-step end-around
+carry folding in \lnm{foldCarry_foldStep} and satisfying
+\lnm{checksum_add_fold} for all byte lists), and \lnm{parseOptions} enforcing
+zero padding after EOL (MUST-69), NOP, single length-4 MSS, and skipping of
+unknown options with length $\ge 2$ (MUST-6/7). On decode, MSS is cleared when
+\texttt{SYN} is unset (MUST-65).
+
+\begin{theorem}[\lnm{decode_encode}, \lnm{decode_wellFormed}]
+Define \lnm{Encodable seg} as
+$|\mathit{seg.data}| + 4 \cdot \mathrm{doffOf}(\mathit{seg.mss}) \le 65515$
+(i.e., at most $65495$ bytes without MSS and $65491$ with MSS) together with
+$\mathit{seg.mss.isSome} \to \mathit{seg.ctl.syn} = \mathrm{true}$. Then
+$\mathrm{decode}\;\mathit{seg.srcAddr}\;\mathit{seg.dstAddr}\;(\mathrm{encode}\;\mathit{seg})
+= \mathrm{some}\;\mathit{seg}$. Conversely, whenever
+$\mathrm{decode}\;\mathit{src}\;\mathit{dst}\;\mathit{bs} = \mathrm{some}\;\mathit{seg}$,
+the segment is \lnm{WellSized}, carries addresses $(\mathit{src}, \mathit{dst})$,
+and carries an MSS option only if \texttt{SYN} is set.
+\end{theorem}
+
+\section{Endpoint State Machine and Network Model}
+
+In \texttt{Tcp/State.lean}, \lnm{Endpoint} is a flat 34-field TCB spanning the
+eleven \lnm{TcpState} constructors; \lnm{closedEndpoint} represents a deleted
+TCB. Unacknowledged payload bytes reside in \texttt{sendBuf} starting at
+$\mathit{sndUna} + \mathit{synOff}$ (where $\mathit{synOff}$ is $0$ if
+\texttt{synAcked} and $1$ otherwise), and received-but-unread bytes reside in
+\texttt{recvBuf} ending at $\mathit{rcvNxt} - \mathrm{rcvFinOffset}(\mathit{state})$.
+Retransmission repackages directly from \texttt{sendBuf} via \lnm{mkRetransmit}
+and \lnm{mkSeg}, so retransmitted segments always carry current ACK and window
+values rather than stale queued headers.
+
+\paragraph{User calls (\S3.10.1--\S3.10.6).}
+\lnm{handleOpen} supports active and passive opens (with optional remote
+socket) and \st{Listen}-to-\st{Syn-Sent} upgrades when the local binding
+matches, clamping MSS to $[64, 1460]$ and send-buffer capacity to
+$\mathit{maxSndBuf} = 64$~MiB. \lnm{handleSend} queues data, updates
+\texttt{sndUrg}/\texttt{sndUp} for nonempty urgent writes, and performs
+implicit active open from a remote-specified \st{Listen} socket.
+\lnm{handleReceive} is non-blocking: it drains up to \texttt{maxBytes}, updates
+\texttt{rcvUrg} via \lnm{consumeUrg}, applies receiver SWS avoidance
+(\lnm{maybeOpenRcvWnd}, threshold $\min(\max(1, \lfloor \mathit{cap}/2 \rfloor),
+\max(1, \mathit{sndMss}))$) on open receive sides, allows draining residual
+bytes after peer \texttt{FIN}, and returns \texttt{wouldBlock} or
+\texttt{connectionClosing} when empty. \lnm{handleClose} defers \texttt{FIN}
+emission to \lnm{pollOutput}; in \st{Syn-Received} it sets
+\texttt{closeRequested} and stays in \st{Syn-Received} if \texttt{sendBuf} is
+nonempty (otherwise moving to \st{Fin-Wait-1}), and in \st{Close-Wait} it
+transitions to \st{Last-Ack}. \lnm{handleAbort} deletes the TCB (emitting
+\texttt{RST} at \texttt{sndNxt} from \st{Syn-Received}, \st{Established},
+\st{Fin-Wait-1}, \st{Fin-Wait-2}, and \st{Close-Wait}). \lnm{handleStatus}
+returns the current non-closed state.
+
+\paragraph{Output polling and timeouts.}
+\lnm{pollOutput} emits at most one segment per call (keeping each atomic step
+bounded). \lnm{pollDataAmt} implements Nagle's algorithm, sender SWS avoidance
+(\S3.8.6.2.1), and 1-byte zero-window probing when \texttt{swsOverride} is set
+by a persist timeout on an idle zero window. \texttt{FIN} is attached only when
+$\mathit{closeRequested} \land \neg \mathit{finAcked} \land
+(\mathit{synAcked} \lor |\mathit{sendBuf}| = 0) \land
+\mathit{inflight} + \mathit{dataAmt} = \mathit{synOff} + |\mathit{sendBuf}|$,
+without consuming send-window credit, guaranteeing \texttt{FIN} never precedes
+queued data. When no data or \texttt{FIN} is sent, a pending \texttt{ackNow}
+emits a pure ACK. \lnm{handleTimeout} handles \texttt{UserTimeout},
+\texttt{Retransmission}, \texttt{Persist}, and \texttt{TimeWait}.
+
+\paragraph{Segment arrival (\S3.10.7).}
+\lnm{handleSegment} drops segments exceeding \lnm{maxPayload}, routes
+\st{Closed} or 4-tuple-mismatched segments (\lnm{connMatch}) to \lnm{rstReply},
+and dispatches to \lnm{handleListen}, \lnm{handleSynSent} (which rejects ACKs
+outside $(\mathit{iss}, \mathit{sndNxt}]$, handles \texttt{RST}, and on
+\texttt{SYN} enters \st{Established} through \lnm{process678} when
+$\mathrm{lt}(\mathit{iss}, \mathit{sndUna})$ or \st{Syn-Received} with a
+\texttt{SYN-ACK} for simultaneous open), or \lnm{handleOtherwise}:
+\begin{itemize}
+\item \textbf{Acceptability and ACK salvage (Appendix~A.2).} An unacceptable
+  non-\texttt{RST} segment with \texttt{ACK} set (including a crossing
+  \texttt{SYN-ACK} in simultaneous open or \texttt{FIN-ACK} in simultaneous
+  close whose sequence space was already consumed) is admitted for ACK-only
+  processing when $\mathrm{diff}(\mathit{rcvNxt}, \mathit{seg.endSeq}) \le 65535$
+  and the ACK passes \lnm{ackNew} (if $\neg \mathit{synAcked}$) or
+  \lnm{ackIn5961Range} (otherwise). Because \texttt{acceptable} remains
+  \texttt{false}, \lnm{finishAck} skips steps 6--8 and sets \texttt{ackNow}.
+  Other unacceptable non-\texttt{RST} segments set \texttt{ackNow}; unacceptable
+  \texttt{RST}s are dropped.
+\item \textbf{RST check (RFC~5961 \S3).} An exact match
+  $\mathit{seg.seq} = \mathit{rcvNxt}$ calls \lnm{backToListen} for passive
+  \st{Syn-Received} (closing if \texttt{closeRequested}, else returning to
+  \st{Listen} with \texttt{remoteWasSpecified} restored; signaling
+  \texttt{connectionReset} iff \texttt{sendBuf} was nonempty), closes with
+  \texttt{connectionRefused} for active \st{Syn-Received}, closes with
+  \texttt{connectionReset} for \st{Established}/\st{Fin-Wait-1}/\st{Fin-Wait-2}/\st{Close-Wait},
+  and closes silently otherwise. A non-exact in-window \texttt{RST} leaves the
+  endpoint unchanged and immediately emits a challenge ACK.
+\item \textbf{SYN check (RFC~5961 \S4).} When
+  $\mathit{acceptable} \land \mathit{seg.ctl.syn} \land
+  \mathrm{le}(\mathit{rcvNxt}, \mathit{seg.seq})$, passive \st{Syn-Received}
+  invokes \lnm{backToListen}; all other states leave the endpoint unchanged and
+  immediately emit a challenge ACK.
+\item \textbf{ACK check (\lnm{processAckOn}, RFC~5961 \S5).} Segments without
+  \texttt{ACK} are dropped. When $\neg \mathit{synAcked}$ (covering both
+  \st{Syn-Received} and \st{Fin-Wait-1} entered via \texttt{CLOSE} in
+  \st{Syn-Received}), any ACK failing \lnm{ackNew} elicits \lnm{rstReply}; a
+  valid new ACK advances state and calls \lnm{forceWnd}. When
+  \texttt{synAcked}, ACKs failing \lnm{ackIn5961Range} set \texttt{ackNow := true}
+  (deferred ACK); otherwise \lnm{advanceAck} runs on \lnm{ackNew},
+  \lnm{updateWnd} runs on \lnm{ackValid} (covering new and duplicate ACKs at
+  \texttt{sndUna}), and \lnm{finishAck} applies \lnm{stAckNext}
+  (\st{Syn-Received} $\to$ \st{Fin-Wait-1}/\st{Established},
+  \st{Fin-Wait-1} $\to$ \st{Fin-Wait-2}, \st{Closing} $\to$ \st{Time-Wait}, and
+  closing \st{Last-Ack} once \texttt{finAcked}).
+\item \textbf{Steps 6--8 (\lnm{process678}).} In receive-open states
+  (\st{Established}, \st{Fin-Wait-1}, \st{Fin-Wait-2}), \lnm{stepUrg} advances
+  \texttt{rcvUp} when \lnm{Segment.up} lies strictly ahead of the unread buffer
+  base; \lnm{stepText} trims overlapping payload when \texttt{rcvNxt} lies in
+  $[\mathit{dataStart}, \mathit{dataStart} + |\mathit{data}|)$, appending
+  $\min(\mathit{avail}, \min(\mathit{rcvWnd}, \mathit{room}))$ bytes and
+  shrinking \texttt{rcvWnd} (keeping the right edge fixed); and \lnm{stepFin}
+  consumes \texttt{FIN} iff its sequence number equals the post-text
+  \texttt{rcvNxt}, independent of a zero window. Out-of-order gaps and
+  duplicate \texttt{FIN}s only set \texttt{ackNow}.
+\end{itemize}
+
+\paragraph{Network model.}
+\lnm{System} pairs endpoints \texttt{a} and \texttt{b} with two directed
+segment lists \texttt{aToB} and \texttt{bToA} (preventing spurious
+self-delivery). \lnm{SystemStep} models out-of-order delivery
+($\mathit{pre} \mathbin{++} \mathit{seg} :: \mathit{post}$), local events via
+\lnm{stepLocal}, segment loss, and segment duplication; \lnm{SystemReachable}
+is its reflexive-transitive closure.
+
+\section{Handshake, Teardown, and Reset Theorems}
+
+\begin{theorem}[\lnm{threeWayHandshake_correct}, \lnm{simultaneousOpen_correct}]
+For all configurations with nonzero \texttt{rcvBufCap} and \texttt{sndBufCap}
+(\lnm{validCfg}) and arbitrary initial sequence numbers $\mathit{issA}, \mathit{issB}$:
 \begin{enumerate}
-  \item A \textbf{modular sequence number arithmetic} library with a circular
-    less-than relation and proofs of irreflexivity, decidability, and
-    arithmetic interaction properties.
-  \item \textbf{Core type definitions} faithfully modeling RFC~793 segments,
-    the Transmission Control Block (TCB), and the eleven connection states.
-  \item A \textbf{two-endpoint system model} with an explicit network (segment
-    multiset) and a \texttt{SystemStep} inductive type capturing delivery,
-    user calls, timeouts, loss, and duplication.
-  \item The \textbf{full event-processing function} implementing RFC~793
-    \S3.9: all user calls (OPEN, SEND, RECEIVE, CLOSE, ABORT, STATUS), segment
-    arrival in CLOSED, LISTEN, SYN-SENT, and the 8-check pipeline for
-    remaining states, and all three timeout types.
-  \item \textbf{Segment and ACK acceptability} predicates with the four-case
-    table from RFC~793 \S3.3 and lemmas connecting them to TCB invariants.
-  \item \textbf{Handshake correctness}: the three-way handshake reaches
-    ESTABLISHED with synchronized sequence numbers, and RST correctly handles
-    stale connections.
-  \item \textbf{Teardown correctness}: graceful close transitions through the
-    correct states, FIN occupies one sequence number, and TIME-WAIT behaves
-    correctly.
-  \item \textbf{Safety invariants}: no data before ESTABLISHED,
-    \texttt{SND.UNA} $\leq$ \texttt{SND.NXT} preservation across handshake
-    and close, ACK acceptability preservation, an unconditional system
-    invariant with send window bounds, and \texttt{SND.UNA}/\texttt{RCV.NXT}
-    monotonicity.
-  \item \textbf{Handshake safety property}: ESTABLISHED is only reachable
-    via segment delivery from SYN-SENT or SYN-RECEIVED. No user call or
-    timeout enters ESTABLISHED. Separate lemmas show SYN-SENT requires an
-    active OPEN and SYN-RECEIVED requires receiving a SYN.
+\item The three-way handshake (RFC~9293 Figure~6: active/passive open,
+  \texttt{SYN}, \texttt{SYN-ACK}, polled \texttt{ACK}) emits the expected
+  single segment at each flight and leaves both endpoints in \st{Established}
+  with cross-matched \texttt{irs}, \texttt{synAcked = true},
+  $\mathit{sndUna} = \mathit{iss} + 1$, and $\mathit{rcvNxt} = \mathit{peerIss} + 1$.
+\item Simultaneous open (Figure~7: crossing \texttt{SYN}s followed by crossing
+  \texttt{SYN-ACK}s, processed via \texttt{ackSalvage}) transitions both
+  endpoints through \st{Syn-Received} to \st{Established} with the same
+  synchronized \texttt{irs}, \texttt{synAcked}, \texttt{sndUna}, and
+  \texttt{rcvNxt} fields.
 \end{enumerate}
-
-All proofs compile with zero uses of \texttt{sorry}. The formalization targets
-Lean~4 v4.28.0 without Mathlib.
-
-\section{Sequence Numbers}
-\label{sec:seqnum}
-
-TCP sequence numbers are 32-bit unsigned integers with modular arithmetic
-(RFC~793 \S3.3). The key challenge is defining a meaningful ordering: since
-the space wraps around, the standard total order on natural numbers is
-inappropriate.
-
-\begin{definition}[SeqNum]
-A \texttt{SeqNum} is a wrapper over \texttt{UInt32}:
-\begin{lstlisting}
-structure SeqNum where
-  val : UInt32
-\end{lstlisting}
-\end{definition}
-
-\begin{definition}[Circular Less-Than]
-$a < b$ iff $b$ is strictly ahead of $a$ within the forward half-space:
-\begin{lstlisting}
-def lt (a b : SeqNum) : Bool :=
-  let d := b.val - a.val
-  d != 0 && d < halfSpace  -- halfSpace = 2^31
-\end{lstlisting}
-This corresponds to $(b - a) \bmod 2^{32} \in (0, 2^{31})$.
-\end{definition}
-
-\begin{theorem}[Irreflexivity]
-\texttt{SeqNum.lt} is irreflexive: $\forall a,\; \texttt{lt}\; a\; a = \texttt{false}$.
-This follows because $a - a = 0$, and the predicate requires $d \neq 0$.
-Proved as \texttt{SeqNum.lt\_irrefl}.
 \end{theorem}
 
-\begin{theorem}[Decidability]
-\texttt{SeqNum.lt} is decidable, with a \texttt{Decidable} instance provided
-for use in \texttt{if} expressions and \texttt{decide} tactics.
+In \texttt{Tcp/Teardown.lean}, \lnm{handshake_reachable} lifts the three-way
+handshake into an explicit \lnm{SystemReachable} witness from the empty initial
+system. Additional theorems prove \lnm{timeWait_timeout_closes},
+\lnm{abort_established_rst_closed}, \lnm{blind_rst_challenged} (RFC~5961 \S3),
+\lnm{exact_rst_resets}, \lnm{blind_syn_challenged} (RFC~5961 \S4),
+\lnm{closed_discards_rst}, \lnm{closed_replies_rst}, and a concrete end-to-end
+open--send--receive--close--\st{Time-Wait} trace (\lnm{standardTrace_ok},
+proved by \texttt{decide}).
+
+\section{Unconditional Well-Formedness Invariant}
+
+In \texttt{Tcp/Invariants.lean}, \lnm{Wf ep} bundles 16 conditions:
+$|\mathit{sendBuf}| \le \mathit{sndBufCap} \le \mathit{maxSndBuf}$,
+$|\mathit{recvBuf}| + \mathit{rcvWnd} \le \mathit{rcvBufCap}$,
+$\mathit{sndMss} \le 1460$, the logical in-flight bound
+\[
+  \mathrm{synSpace}(ep) \;\le\; \mathrm{inflightNat}(ep) \;\le\;
+  \mathrm{synSpace}(ep) + |ep.\mathit{sendBuf}| + \mathrm{finSpace}(ep),
+\]
+where $\mathrm{inflightNat}(ep) = \mathrm{diff}(ep.\mathit{sndNxt}, ep.\mathit{sndUna})$,
+and coherence between \texttt{state} and the flags \texttt{synAcked},
+\texttt{closeRequested}, and \texttt{finAcked} (including empty
+\texttt{recvBuf} prior to \st{Established}, $\mathit{sndUna} = \mathit{iss}$
+while \texttt{SYN} is unacknowledged, and $\mathit{finAcked} = \mathrm{stFinAck}(\mathit{state})$).
+
+\begin{theorem}[\lnm{wf_le_una_nxt}, \lnm{systemWf_reachable}, \lnm{reachable_una_le_nxt}]
+\lnm{Wf} holds of \lnm{closedEndpoint}, implies
+$\mathrm{inflightNat}(ep) < 2^{31}$ and therefore
+$\mathrm{le}(ep.\mathit{sndUna}, ep.\mathit{sndNxt}) = \mathrm{true}$, and is
+preserved by every user call, timeout, \lnm{pollOutput}, and \lnm{handleSegment}
+for arbitrary incoming segments (with no peer-cooperation assumption). Hence
+both endpoints satisfy \lnm{Wf} and $\mathrm{le}(\mathit{sndUna}, \mathit{sndNxt})$
+in every state reachable from the initial system. Separately,
+\lnm{wf_no_data_pre_est} shows \lnm{handleReceive} never returns \texttt{.ok}
+in \st{Closed}, \st{Listen}, \st{Syn-Sent}, or \st{Syn-Received}.
 \end{theorem}
 
-We also prove interaction lemmas: \texttt{add\_zero}, \texttt{diff\_self},
-and \texttt{le\_refl}.
+Note that an unconditional bound $\mathit{sndNxt} \le \mathit{sndUna} + \mathit{sndWnd}$
+is false in the presence of zero-window probes, \texttt{FIN} sent without
+window credit, or a peer shrinking its advertised window; bounding in-flight
+bytes by logical unacked sequence space is the sound sender-local invariant.
 
-\section{Core Types}
-\label{sec:types}
+\section{End-to-End Stream Prefix Safety}
 
-The \texttt{Tcp.Types} module defines the fundamental structures.
-
-\begin{definition}[Segment]
-A TCP segment models the header fields from RFC~793 \S3.1: source/destination
-ports, sequence number, acknowledgment number, control bits (URG, ACK, PSH,
-RST, SYN, FIN), window size, urgent pointer, and payload data. Wire-format
-fields (checksum, data offset, options) are omitted as they concern encoding,
-not protocol logic.
-\end{definition}
-
-\begin{definition}[SEG.LEN]
-Segment length includes data octets plus SYN and FIN contributions to sequence
-space (RFC~793 \S3.3): $\texttt{SEG.LEN} = |\texttt{data}| + \texttt{SYN} +
-\texttt{FIN}$.
-\end{definition}
-
-\begin{definition}[TCB]
-The Transmission Control Block stores all send and receive variables from
-RFC~793 \S3.2: \texttt{SND.UNA}, \texttt{SND.NXT}, \texttt{SND.WND},
-\texttt{SND.UP}, \texttt{SND.WL1}, \texttt{SND.WL2}, \texttt{ISS},
-\texttt{RCV.NXT}, \texttt{RCV.WND}, \texttt{RCV.UP}, and \texttt{IRS}.
-\end{definition}
-
-\begin{definition}[TcpState]
-The eleven TCP states: Closed, Listen, SynSent, SynReceived, Established,
-FinWait1, FinWait2, CloseWait, Closing, LastAck, TimeWait.
-\end{definition}
-
-\section{State Machine}
-\label{sec:state}
-
-\subsection{Endpoint and System Model}
-
-A \texttt{TcpEndpoint} bundles the connection state, TCB, open mode
-(active/passive), send queue, receive buffer, reassembly buffer,
-retransmission queue, and FIN tracking fields.
-
-The \texttt{System} structure models two communicating endpoints with an
-explicit network:
-\begin{lstlisting}
-structure System where
-  endpointA : TcpEndpoint
-  endpointB : TcpEndpoint
-  network : List Segment
-\end{lstlisting}
-
-The network is treated as an unordered multiset: any segment may be delivered
-next. This is the standard approach in protocol verification.
-
-\subsection{Event Processing}
-
-Event processing follows RFC~793 \S3.9 faithfully:
-
+\texttt{Tcp/Delivery.lean} proves unidirectional data-stream integrity for a
+single synchronized incarnation carrying a fixed byte list \texttt{stream} with
+$|\mathit{stream}| + 2 < 2^{31}$ (substituting for PAWS/2MSL quiet time against
+full $2^{32}$ sequence-space wraparound) and fixed close flag \texttt{cgh}:
 \begin{itemize}
-  \item \textbf{User calls}: OPEN (active/passive), SEND (segmentize and
-    transmit), RECEIVE (deliver buffered data), CLOSE (send FIN), ABORT
-    (send RST), STATUS.
-  \item \textbf{Segment arrival in CLOSED}: discard data; respond with RST
-    unless the incoming segment is RST.
-  \item \textbf{Segment arrival in LISTEN}: ignore RST; reject ACK with RST;
-    process SYN by sending SYN-ACK and entering SYN-RECEIVED.
-  \item \textbf{Segment arrival in SYN-SENT}: the 5-step pipeline (ACK check,
-    RST check, security, SYN check, drop).
-  \item \textbf{8-check pipeline} for remaining states: (1)~sequence check,
-    (2)~RST, (3)~security (skipped), (4)~SYN, (5)~ACK + window update,
-    (6)~URG, (7)~segment text, (8)~FIN.
-  \item \textbf{Timeouts}: user timeout (abort), retransmission (resend head
-    of queue), TIME-WAIT (close).
+\item \lnm{RcvOk irs stream delivered ep} asserts
+  $\mathit{delivered} \mathrel{<+:} \mathit{stream}$ in all states (including
+  after reset/close), and in synchronized states relates
+  $\mathit{delivered} \mathbin{++} \mathit{recvBuf} =
+  \mathit{stream}.\mathrm{take}(\mathit{rcvOff} - \mathit{fo})$ with
+  $\mathit{fo} = 1 \Rightarrow \mathit{rcvOff} = |\mathit{stream}| + 1$.
+\item \lnm{GoodSeg irs stream seg} requires a well-sized non-\texttt{SYN}
+  segment whose nonempty payload equals the exact slice of \texttt{stream} at
+  $\mathrm{segOff}(\mathit{irs}, \mathit{seg}) = \mathrm{diff}(\mathit{seg.seq}, \mathit{irs}+1)$
+  and whose \texttt{FIN} (if set) lies at $|\mathit{stream}|$.
+  \lnm{NetInv} permits either any \texttt{RST} or a \lnm{GoodSeg} (further
+  forbidding \texttt{FIN} and offsets past $|\mathit{stream}|$ when
+  $\mathit{cgh} = \mathrm{false}$).
+\item \lnm{SndOk iss stream cgh ep} is vacuous in \st{Closed} and otherwise
+  asserts $\mathit{synAcked} = \mathrm{true}$, a post-handshake state,
+  $\mathit{unaOff} + |\mathit{sendBuf}| = |\mathit{stream}| + \mathit{fa}$,
+  $\mathit{sendBuf} = \mathit{stream}.\mathrm{drop}(\mathit{unaOff} - \mathit{fa})$,
+  and $\mathit{closeRequested} = \mathit{cgh}$.
 \end{itemize}
 
-\subsection{SystemStep}
+\begin{theorem}[\lnm{stream_prefix_safety}, \lnm{streamInv_established}]
+Let \lnm{StreamStep} allow arbitrary (adversarial) segments delivered to
+sender $A$ (\texttt{ackA}), out-of-order delivery from \texttt{aToB} to
+receiver $B$ (\texttt{deliverB}), \lnm{pollOutput} and \lnm{handleTimeout}
+(including retransmission and persist) at both $A$ and $B$, \lnm{handleReceive}
+at $B$ (appending returned bytes to \texttt{delivered}), and segment loss and
+duplication on \texttt{aToB}. If $|\mathit{stream}| + 2 < 2^{31}$ and
+\lnm{StreamInv} holds of $c$, then every $c'$ with
+$\mathrm{StreamReach}\; c\; c'$ satisfies
+$c'.\mathit{delivered} \mathrel{<+:} \mathit{stream}$. Moreover,
+\lnm{streamInv_established} shows any pair of well-formed, synchronized
+\st{Established} endpoints with $A.\mathit{sendBuf} = \mathit{stream}$ and
+$B.\mathit{recvBuf} = []$ satisfies \lnm{StreamInv} with $\mathit{cgh} = \mathrm{false}$.
+\end{theorem}
 
-The \texttt{SystemStep} inductive relates system states via atomic transitions:
-segment delivery to either endpoint, user calls, timeouts, segment loss, and
-segment duplication. A \texttt{SystemTrace} is the reflexive-transitive closure.
+\section{Rust Implementation and AArch64 Binary Refinement}
 
-\section{Segment Acceptability}
-\label{sec:acceptability}
+\subsection{Architecture}
+Directly decompiling a monolithic, heavily branched native implementation of
+\lnm{handleSegment} incurs substantial CFG-join and stack-spill verification
+overhead. Because no TCP control decision inspects payload byte values---only
+header/TCB fields and lengths---we separate execution into a tiny verified
+machine-code kernel and verified straight-line operation tables.
 
-\begin{definition}[Segment Acceptability]
-The four-case table from RFC~793 \S3.3:
+\texttt{impl/rust/src/lib.rs} is a \texttt{no\_std}, \texttt{panic = "abort"}
+Rust crate defining a 73,728-byte \texttt{\#[repr(C)]} \texttt{Workspace}
+(\texttt{regs: [u32; 16384]} followed by \texttt{mem: [u8; 8192]}) and
+exporting \texttt{tcp\_exec(ws, code)}. It runs four sequential, unnested
+loops: (1) for $i < n$, fetch a 64-bit instruction word and execute a
+branchless \texttt{csel} chain over eight 32-bit operations (\texttt{cnst},
+\texttt{add}, \texttt{sub}, \texttt{band}, \texttt{bor}, \texttt{ult},
+\texttt{beq}, \texttt{ite}), storing the result in \texttt{regs[128 + i]};
+(2) write back 128 output words from \texttt{regs[n + k]} to \texttt{regs[k]};
+and (3)--(4) perform two forward byte-by-byte copies within \texttt{mem}
+described by \texttt{regs[120..126]}. Empty \texttt{nomem, nostack} inline-asm
+barriers prevent LLVM from unrolling or unflattening the \texttt{csel} chain.
+Compiled for \texttt{aarch64-unknown-linux-musl} with unwind and jump tables
+disabled, \texttt{tcp\_exec} is 71 instructions (284 bytes), uses only
+caller-saved registers (\texttt{x8}--\texttt{x16}), has zero stack frame, and
+has zero relocations.
 
-\begin{center}
-\begin{tabular}{ccl}
-\textbf{SEG.LEN} & \textbf{RCV.WND} & \textbf{Test} \\
-\hline
-0 & 0 & $\texttt{SEG.SEQ} = \texttt{RCV.NXT}$ \\
-0 & $>0$ & $\texttt{RCV.NXT} \leq \texttt{SEG.SEQ} < \texttt{RCV.NXT} + \texttt{RCV.WND}$ \\
-$>0$ & 0 & not acceptable \\
-$>0$ & $>0$ & start or end of segment in window \\
+\subsection{Decompilation and \texttt{tcp\_exec} Verification}
+\texttt{rust-obj2lean} extracts \lnm{tcp_execAtom} from the compiled object
+file, and \texttt{arm64-decompile --mode fn --emit-pure --emit-high} produces
+the kernel-checked decompilation theorem \lnm{tcpExec_decompiled}
+(\texttt{decide +kernel}) together with fused per-block pure functions linked
+to \lnm{evalStateFuel} via \lnm{tcpExecHigh_eq_pure} and
+\lnm{tcpExecPureFuel_eq_some}. \texttt{TcpImpl/Vm.lean} defines the abstract
+interpreter \lnm{execVm} and well-formedness predicate \lnm{Wf}.
+\texttt{TcpImpl/ExecProof.lean} relates the 73,728-byte workspace layout
+\lnm{wsBytes} (wrapped in a witnessed \texttt{opaque} subtype to avoid kernel
+unrolling of \texttt{List.ofFn}) to the four loops by backward induction on
+remaining iterations, proves instruction-decoding correctness
+(\lnm{stepAlu_encOp}, using zero-TCB proof-reconstructing \texttt{bv\_smt}),
+and lifts \lnm{tcpExec_high_ok} to \lnm{tcp_exec_abi_ok} via
+\lnm{liftFnAtom_state_void_sound} and
+\lnm{abiCallOk_of_stateVoid_spec_conseq_ctx}.
+
+\subsection{Bridge to Trusted AArch64 Semantics}
+\texttt{TcpImpl/Bridge.lean} defines \lnm{tcpExecLoaded entry cbase cs m},
+requiring 4-byte-aligned \texttt{entry}, the 284 bytes of \lnm{tcp_execAtom}
+mapped read-execute (\texttt{Perm.rx}) at \texttt{entry}, and
+\lnm{codeBytes cs} mapped read-only (\texttt{Perm.ro}) at \texttt{cbase}, both
+below $2^{48}$ and non-lazy-free (mirroring \lnm{ElfCodeLoaded}).
+\lnm{noOvl_of_pre} derives disjointness between the read-write workspace and
+the read-only bytecode table directly from \lnm{UserVaMapped} and
+$\mathrm{Perm.rw} \neq \mathrm{Perm.ro}$, so no separate non-overlap side
+condition is needed in the specification precondition.
+
+\begin{theorem}[\lnm{tcp_exec_subroutine_ok}]
+For any bytecode list $\mathit{cs}$ satisfying $\mathrm{Wf}\;128\;\mathit{cs}$,
+$128 \le |\mathit{cs}|$, and $|\mathit{cs}| + 128 \le 16384$, if every
+$(g, \mathit{st})$ with $\mathit{preR}\;g\;\mathit{st}$ implies both
+\lnm{CopiesOk} after writeback and
+$\mathit{postR}\;g\;(\mathrm{execVm}\;\mathit{cs}\;\mathit{st})$, then
+\begin{align*}
+  &\mathrm{Specs.Dsl.subroutine\_ok}\;
+    (\mathrm{tcpExecLoaded}\;\mathit{entry}\;\mathit{cbase}\;\mathit{cs})\;
+    \mathit{entry} \\
+  &\qquad (\mathrm{tcpExecDslSpec}\;\mathit{cbase}\;\mathit{preR}\;\mathit{postR}).
+\end{align*}
+\end{theorem}
+
+Here \lnm{subroutine_ok} is a framed, total-correctness Linux AAPCS64 Hoare
+triple over \lnm{Program.pureMem} and \lnm{WellFormedEntry}: starting with
+$\texttt{x0} = \mathit{base}$, $\texttt{x1} = \mathit{cbase}$, and
+\lnm{pointsToBytes base (wsBytes st)} separated from an arbitrary frame $R$,
+execution always terminates normally at the return address with callee-saved
+registers and \texttt{sp} preserved (the \texttt{onPanic}, \texttt{onExit}, and
+\texttt{onOom} postconditions all default to $\ulcorner \mathrm{False} \urcorner$),
+leaving $\mathrm{wsBytes}\;\mathit{st}'$ for some $\mathit{st}'$ satisfying
+$\mathit{postR}\;g\;\mathit{st}'$, alongside the untouched frame $R$.
+
+\subsection{Compiling TCP and Encoding Adequacy}
+The modules under \texttt{impl/TcpImpl/Compile/} implement a code-generation
+monad \lnm{WC} (carrying an unconditional well-formedness proof) and a
+simulation predicate \lnm{Sp} that lowers every stateful TCP handler into an
+eager, branch-free \lnm{UOp} sequence with fixed buffer capacity
+$\mathit{bufCap} = 2048$ bytes. The 8~KiB \texttt{mem} region is partitioned
+into four 2~KiB slices: \texttt{sendBuf} (0), \texttt{recvBuf} (2048), input
+payload (4096), and output payload (6144). The wrapper modules
+(\texttt{WrapSimple}, \texttt{WrapRest}, \texttt{WrapRecv}, \texttt{WrapSeg})
+prove the algebraic buffer-copy shapes (e.g., ACK-driven left shift of
+\texttt{sendBuf} plus trimmed append into \texttt{recvBuf} for
+\lnm{handleSegment}) and discharge the length bounds via
+\texttt{decide +kernel}, yielding all eight refinement theorems summarized in
+Table~\ref{tab:ops}.
+
+\begin{table}[t]
+\centering
+\begin{tabular}{llrl}
+\toprule
+Operation & Pure Spec Target & \texttt{UOp}s & Refinement Theorem \\
+\midrule
+Abort          & \lnm{handleAbort}   &   330 & \lnm{tcp_abort_subroutine_ok} \\
+Receive        & \lnm{handleReceive} &   421 & \lnm{tcp_recv_subroutine_ok} \\
+Poll output    & \lnm{pollRes}       &   494 & \lnm{tcp_poll_subroutine_ok} \\
+Open           & \lnm{handleOpen}    &   521 & \lnm{tcp_open_subroutine_ok} \\
+Close          & \lnm{closeRes}      &   620 & \lnm{tcp_close_subroutine_ok} \\
+Send           & \lnm{handleSend}    &   805 & \lnm{tcp_send_subroutine_ok} \\
+Timeout        & \lnm{handleTimeout} &   883 & \lnm{tcp_timeout_subroutine_ok} \\
+Segment input  & \lnm{handleSegment} & 2,931 & \lnm{tcp_handle_segment_subroutine_ok} \\
+\bottomrule
 \end{tabular}
-\end{center}
-\end{definition}
+\caption{Verified AArch64 TCP operations (budget: $16{,}256$ \texttt{UOp}s per
+  table). \lnm{pollRes} and \lnm{closeRes} are trivial wrappers packaging
+  \lnm{pollOutput} and \lnm{handleClose} into \lnm{ProcessResult}. The
+  read-only \lnm{handleStatus} call simply inspects \texttt{regs[0]}.}
+\label{tab:ops}
+\end{table}
 
-\begin{definition}[ACK Acceptability]
-Two variants are defined:
+\begin{theorem}[Adequacy: \lnm{closed_init_encodes}, \lnm{encodesEp_unique}, \lnm{encodesRes_unique}, \lnm{encodesCRes_unique}, \lnm{encodesRRes_unique}]
+The concrete zeroed workspace with $\texttt{regs[22]} = 1460$,
+$\texttt{regs[23]} = 536$, and $\texttt{regs[24]} = 1$ satisfies
+$\mathrm{EncodesEp}\;\_\;\mathrm{closedEndpoint}$. Furthermore, for each of
+\lnm{EncodesEp}, \lnm{EncodesRes}, \lnm{EncodesCRes}, and \lnm{EncodesRRes},
+if $\mathrm{wsBytes}\;\mathit{st}_1 = \mathrm{wsBytes}\;\mathit{st}_2$ and both
+encode abstract results $r_1$ and $r_2$, then $r_1 = r_2$.
+\end{theorem}
+
+Thus no abstract field is omitted or hidden outside the 73,728 physical bytes
+in memory. For practical use, \texttt{impl/scripts/GenCodes.lean} exports the
+eight \lnm{codeWords} tables to \texttt{impl/rust/src/codes.rs}, wrapped by a
+feature-gated safe \texttt{TcpEndpoint} API in \texttt{impl/rust/src/api.rs}
+(the printer and wrapper glue lie outside the \lnm{subroutine_ok} proof and are
+tested by an integration suite covering wrapping three-way handshake,
+simultaneous open, RFC~5961 challenge ACKs, retransmission with partial overlap
+and gaps, zero-window persist probing, urgent data, and abort).
+
+\section{Limitations and Future Work}
+
 \begin{itemize}
-  \item \textbf{ESTABLISHED+}: $\texttt{SND.UNA} < \texttt{SEG.ACK} \leq
-    \texttt{SND.NXT}$ (strict left inequality---duplicate ACKs excluded).
-  \item \textbf{SYN-RECEIVED}: $\texttt{SND.UNA} \leq \texttt{SEG.ACK} \leq
-    \texttt{SND.NXT}$ (non-strict---allows $\texttt{SEG.ACK} = \texttt{ISS}$).
-\end{itemize}
-\end{definition}
-
-\begin{lemma}[Zero-length, zero-window]
-A zero-length segment with zero window is acceptable iff
-$\texttt{SEG.SEQ} = \texttt{RCV.NXT}$.
-Proved as \texttt{segmentAcceptable\_zero\_zero}.
-\end{lemma}
-
-\begin{lemma}[Data with zero window]
-A data-bearing segment is never acceptable when $\texttt{RCV.WND} = 0$.
-Proved as \texttt{segmentAcceptable\_data\_zeroWnd}.
-\end{lemma}
-
-\begin{lemma}[ACK acceptability bound]
-If an ACK is acceptable (ESTABLISHED-style), then
-$\texttt{SEG.ACK} \leq \texttt{SND.NXT}$.
-Proved as \texttt{ackAcceptable\_preserves\_invariant}.
-It follows that advancing $\texttt{SND.UNA}$ to $\texttt{SEG.ACK}$
-preserves $\texttt{SND.UNA} \leq \texttt{SND.NXT}$; this is proved
-directly as \texttt{ackAdvanceTcb\_preserves}.
-\end{lemma}
-
-\section{Connection Establishment}
-\label{sec:handshake}
-
-\begin{theorem}[Three-Way Handshake Correctness]
-Starting from $A = \text{CLOSED}$ and $B = \text{LISTEN}$, after $A$ performs
-active OPEN, the SYN is delivered to $B$, the SYN-ACK is delivered to $A$,
-and the ACK is delivered to $B$: both endpoints reach ESTABLISHED with
-$A.\texttt{tcb.irs} = B.\texttt{tcb.iss}$ and $B.\texttt{tcb.irs} =
-A.\texttt{tcb.iss}$.
-Proved symbolically as \texttt{threeWayHandshake\_correct} for arbitrary ISS
-values, using a two-pass simplification strategy.
-\end{theorem}
-
-\begin{theorem}[SYN Occupies Sequence Space]
-After sending a SYN, $\texttt{SND.NXT} = \texttt{ISS} + 1$.
-Proved symbolically as \texttt{syn\_occupies\_sequence\_space}.
-\end{theorem}
-
-\begin{theorem}[Simultaneous Open]
-When both endpoints perform active OPEN and receive the other's SYN in
-SYN-SENT, each transitions to SYN-RECEIVED (not ESTABLISHED), as expected
-for the first phase of simultaneous open.
-Proved as \texttt{simultaneousOpen\_enters\_synReceived}.
-\end{theorem}
-
-\begin{theorem}[ESTABLISHED Requires Handshake]
-An endpoint can only reach ESTABLISHED by processing a delivered segment while
-in SYN-SENT or SYN-RECEIVED state. No user call, timeout, or other state
-transition enters ESTABLISHED. Entering SYN-SENT requires an active OPEN;
-entering SYN-RECEIVED requires receiving a SYN (proved as
-\texttt{processSegmentListen\_syn}); and without SYN, the SYN-SENT endpoint
-cannot enter ESTABLISHED (proved as
-\texttt{processSegmentSynSent\_not\_established\_without\_syn}). Together these
-lemmas show that the three-way handshake is the only path to ESTABLISHED.
-Proved as \texttt{established\_requires\_handshake\_step},
-\texttt{established\_only\_from\_pre\_established},
-\texttt{processUserCall\_not\_established},
-and \texttt{processTimeout\_not\_established}.
-\end{theorem}
-
-\begin{theorem}[RST Handling]
-A valid RST in SYN-RECEIVED with passive origin returns the endpoint to
-LISTEN. A valid RST in ESTABLISHED aborts the connection.
-Proved as \texttt{rst\_synReceived\_passive\_returns\_to\_listen} and
-\texttt{rst\_established\_aborts}.
-\end{theorem}
-
-\section{Connection Teardown}
-\label{sec:teardown}
-
-\begin{theorem}[CLOSE from ESTABLISHED]
-CLOSE from ESTABLISHED (with empty send queue) transitions to FIN-WAIT-1
-and advances $\texttt{SND.NXT}$ by 1 (FIN occupies one sequence number).
-Proved as \texttt{close\_established\_enters\_finWait1} and
-\texttt{fin\_occupies\_sequence\_space}. With pending data in the send
-queue, \texttt{segmentize} flushes it before the FIN.
-\end{theorem}
-
-\begin{theorem}[CLOSE-WAIT $\to$ LAST-ACK]
-CLOSE from CLOSE-WAIT (with empty send queue) enters LAST-ACK (not CLOSING).
-The RFC~793 \S3.9 text says ``enter CLOSING state'' but Figure~6 (the state
-diagram) shows CLOSE-WAIT $\to$ LAST-ACK. We follow Figure~6 as
-authoritative.
-Proved as \texttt{close\_closeWait\_enters\_lastAck}.
-\end{theorem}
-
-\begin{theorem}[TIME-WAIT Behavior]
-TIME-WAIT timeout transitions to CLOSED. RST in TIME-WAIT causes immediate
-transition to CLOSED.
-Proved as \texttt{timeWait\_timeout\_closes} and
-\texttt{rst\_timeWait\_closes}.
-\end{theorem}
-
-\section{Invariants and Safety Properties}
-\label{sec:invariants}
-
-\begin{theorem}[No Data Before ESTABLISHED]
-In CLOSED, LISTEN, SYN-SENT, and SYN-RECEIVED states, the RECEIVE call never
-returns data to the user. Data piggybacked on SYN segments is buffered in the
-reassembly buffer and not delivered until the connection reaches ESTABLISHED.
-Proved as \texttt{no\_data\_in\_closed}, \texttt{no\_data\_in\_listen},
-\texttt{no\_data\_in\_synSent}, \texttt{no\_data\_in\_synReceived}.
-\end{theorem}
-
-\begin{theorem}[Sequence Number Monotonicity]
-$\texttt{SND.UNA} \leq \texttt{SND.NXT}$ is preserved by every processing
-function. Per-function preservation theorems are proved symbolically:
-\texttt{processOpen\_preserves}, \texttt{processSegment\_preserves},
-\texttt{processClose\_preserves'} (using the window invariant to eliminate
-the external send-window hypothesis), \texttt{processSend\_preserves},
-\texttt{processTimeout\_preserves}, etc.
-\end{theorem}
-
-\begin{theorem}[ACK Acceptability Preserves Monotonicity]
-If an ACK is acceptable (ESTABLISHED-style), advancing $\texttt{SND.UNA}$ to
-$\texttt{SEG.ACK}$ maintains $\texttt{SND.UNA} \leq \texttt{SND.NXT}$.
-This is the key lemma for proving monotonicity inductively over system traces.
-Proved as \texttt{ackAdvanceTcb\_preserves}.
-\end{theorem}
-
-\begin{theorem}[Window Invariant]
-In-flight bytes (\texttt{SND.NXT} $-$ \texttt{SND.UNA}) remain bounded within
-the forward half-space with room for future advances. Pre-FIN states maintain
-a bound of $+2 < 2^{31}$; post-FIN states (where no more data will be sent)
-maintain $+1 < 2^{31}$. This is proved preserved by every processing function.
-Proved as \texttt{windowInvariant} with per-function preservation theorems.
-\end{theorem}
-
-\begin{theorem}[SystemStep Invariant (Unconditional)]
-The combined system invariant---$\texttt{SND.UNA} \leq \texttt{SND.NXT}$,
-the window bound, and the ISS structural invariant for SYN-SENT---is preserved
-by every \texttt{SystemStep} transition \emph{unconditionally}, with no
-blanket hypotheses. The window invariant provides the half-space room needed
-for CLOSE's FIN, eliminating the need for external send-window assumptions.
-Proved as \texttt{systemStep\_preserves\_invariant}.
-\end{theorem}
-
-\begin{theorem}[SND.UNA Monotonicity]
-For any \texttt{SystemStep}, each endpoint's \texttt{SND.UNA} is monotonically
-non-decreasing (modulo connection teardown to CLOSED or fresh connection
-initialization from CLOSED/LISTEN).
-Proved as \texttt{systemStep\_sndUna\_monotone}.
-\end{theorem}
-
-\begin{theorem}[RCV.NXT Monotonicity]
-For any \texttt{SystemStep} with well-formed segments (data length
-$< 2^{31} - 1$), each endpoint's \texttt{RCV.NXT} is monotonically
-non-decreasing (modulo connection teardown or initialization from
-CLOSED/LISTEN/SYN-SENT).
-Proved as \texttt{systemStep\_rcvNxt\_monotone}.
-\end{theorem}
-
-\begin{theorem}[Send Window Invariant under Cooperative Peer]
-Under the cooperative peer assumption (RFC~1122~\cite{rfc1122} \S4.2.2.16), in the
-data-transfer states (\textsc{Established} and \textsc{Close-Wait}),
-$\texttt{SND.NXT} \leq \texttt{SND.UNA} + \texttt{SND.WND}$. The cooperative
-predicate (\texttt{windowNonShrinking}) requires that the peer's advertised
-right edge ($\texttt{SEG.ACK} + \texttt{SEG.WND}$) covers all sent data
-($\texttt{SND.NXT}$). This is preserved by every \texttt{SystemStep}: user
-calls and timeouts unconditionally, segment delivery under the cooperative
-assumption. The proof also requires the combined \texttt{endpointInvariant}
-to hold on the processing endpoint.
-Proved as \texttt{systemStep\_preserves\_sendWindow} with zero \texttt{sorry}.
-\end{theorem}
-
-\section{Conclusion}
-\label{sec:conclusion}
-
-We have presented a machine-checked formalization of TCP (RFC~793) in Lean~4,
-covering modular sequence number arithmetic, the full event-processing state
-machine, segment acceptability, connection establishment, graceful teardown,
-and safety invariants including a cooperative send window bound (RFC~1122~\cite{rfc1122}
-\S4.2.2.16). All proofs compile with zero \texttt{sorry}.
-
-\subsection{Design Decisions}
-
-Key modeling choices include: representing sequence numbers as \texttt{UInt32}
-wrappers with a circular half-space comparison; using a two-endpoint system
-model with an explicit segment network; implementing event processing as pure
-functions with nondeterminism confined to the \texttt{SystemStep} inductive;
-and omitting security/precedence checks (RFC~793 \S3.6) as orthogonal
-IP-layer concerns.
-
-\subsection{Limitations and Known Deviations}
-
-This formalization intentionally excludes several RFC~793 features:
-security/compartment/precedence (\S3.6), checksum computation, MSS option
-negotiation, ISN clock-based generation (\S3.3), RTO calculation (\S3.7),
-and IP-layer interactions.
-
-Known deviations from RFC~793:
-\begin{itemize}
-  \item \textbf{CLOSE-WAIT $+$ CLOSE}: the \S3.9 text says ``enter CLOSING
-    state'' but Figure~6 (the state diagram) shows CLOSE-WAIT $\to$ LAST-ACK.
-    We follow Figure~6 as authoritative. This is a known errata in RFC~793.
-  \item \textbf{Urgent pointer interpretation}: RFC~793 \S3.9 says
-    \texttt{RCV.UP <- max(RCV.UP, SEG.UP)}, where \texttt{SEG.UP} is defined
-    as a positive offset from \texttt{SEG.SEQ}. We interpret this as
-    \texttt{RCV.UP <- max(RCV.UP, RCV.NXT + SEG.UP)}, converting the offset
-    to a sequence number. This is consistent with the idealized segment
-    assumption (\texttt{SEG.SEQ = RCV.NXT}) and is a known RFC ambiguity.
-  \item \textbf{No timer state}: the formalization does not model the
-    retransmission timer, 2$\times$MSL timer, or user timeout timer as
-    explicit state. Timeouts are modeled as nondeterministic events via
-    \texttt{SystemStep}.
-  \item \textbf{No segment reassembly}: the model assumes in-order segment
-    delivery for data processing. Out-of-order segments are buffered in
-    \texttt{reassemblyBuf} but never reassembled; the \texttt{pipelineText}
-    function appends data directly to \texttt{recvBuffer} and advances
-    \texttt{RCV.NXT} by the segment's data length. A full reassembly
-    implementation would require tracking sequence number ranges and merging
-    overlapping segments, which is orthogonal to the protocol state machine
-    properties proved here.
+\item \textbf{No out-of-order reassembly buffer (SHLD-31).} Forward in-window
+  gap segments are discarded and elicit a duplicate ACK (MAY-13), relying on
+  peer retransmission. This affects throughput rather than safety: reordering
+  is fully handled by \lnm{stream_prefix_safety}.
+\item \textbf{External timers, congestion control, and liveness.} Congestion
+  control (RFC~5681), RTT/RTO estimation (RFC~6298), delayed-ACK and 2MSL
+  clocks, and ISN generation are left to the external environment; liveness is
+  not proved.
+\item \textbf{Fixed stream in \lnm{StreamStep}.} The delivery theorem tracks a
+  fixed pre-queued \texttt{stream} and fixed \texttt{closeRequested} flag rather
+  than dynamically appending via \lnm{handleSend} during the trace.
+\item \textbf{Omitted extensions.} Window scaling, timestamps/PAWS, SACK, TFO,
+  IP security compartments, and active ECN negotiation are out of scope.
+  Payload carried on a bare \texttt{SYN} during passive or simultaneous open
+  is not consumed prior to synchronization.
+\item \textbf{Binary boundary.} The AArch64 proof fixes $\mathit{bufCap} = 2048$
+  and exposes the segment-level \S3.10 interface (the wire codec is verified in
+  Lean only). The \texttt{api.rs} wrapper and \texttt{codes.rs} export are
+  outside the binary Hoare triple.
 \end{itemize}
 
-\subsection{Future Work}
-
-Natural extensions include: congestion control (RFC~5681); window scaling and
-timestamps (RFC~7323); modeling of the full simultaneous open handshake
-completion through SYN-RECEIVED to ESTABLISHED; segment reassembly for
-out-of-order delivery; and data delivery correctness (proving that the
-received byte stream matches the sent byte stream in order).
+Natural next steps include extending \lnm{StreamStep} with dynamic
+\texttt{SEND}/\texttt{CLOSE} and composing it directly with
+\lnm{handshake_reachable}, adding an out-of-order reassembly buffer, verifying
+the wire codec and linked ELF (\lnm{ElfCodeLoaded}) wrappers on AArch64, and
+proving liveness under fair scheduling and bounded loss.
 
 \bibliographystyle{plain}
 \bibliography{references}

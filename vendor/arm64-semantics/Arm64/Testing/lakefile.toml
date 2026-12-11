@@ -1,0 +1,29 @@
+# Lake package for the untrusted ISA testing library and executables (`Arm64.Testing` +
+# `Arm64/Testing/**`, plus `diff_eval`).
+# It depends only on `arm64`.
+# Module paths are resolved from the repository root (`srcDir = "../.."`).
+name = "arm64-testing"
+version = "0.1.0"
+srcDir = "../.."
+packagesDir = "../../.lake/packages"
+defaultTargets = ["Arm64Testing", "diff_eval"]
+weakLeanArgs = ["-M", "12288", "-j4"]
+moreGlobalServerArgs = ["-M", "12288", "-j4"]
+
+[leanOptions]
+warningAsError = true
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[require]]
+name = "arm64"
+path = ".."
+
+[[lean_lib]]
+name = "Arm64Testing"
+roots = ["Arm64.Testing"]
+globs = ["Arm64.Testing", "Arm64.Testing.*"]
+
+[[lean_exe]]
+name = "diff_eval"
+root = "Arm64.Testing.Harness.DifferentialEval"

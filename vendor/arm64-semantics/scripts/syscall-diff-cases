@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# All code is licensed under the Apache License, Version 2.0 (the "Apache 2.0"); you may not use this file except in compliance with the Apache 2.0 license. You may obtain a copy of the License at https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Build the per-behavior SyscallDiff case binaries reproducibly, and run them under qemu-aarch64.
+#
+# Each `Arm64/Testing/SyscallDiff/src/cases/<name>.c` (which includes `sd_rt.h`) is compiled with
+# pinned LLVM `22.1.8` (`clang` + `ld.lld`) into a freestanding static `ET_EXEC` AArch64 ELF
+# `Arm64/Testing/SyscallDiff/bin/<name>.elf`.
+# The ELFs are checked in; the differential runs live in
+# `Arm64/Testing/Regression/SyscallDiff.lean` (`syscallCaseTable`), run by
+# `unit_tests --syscall-diff`.
+#
+# Usage:
+#   scripts/syscall-diff-cases build [<name>...]   # (re)build all or the named cases into bin/
+#   scripts/syscall-diff-cases check               # rebuild into a temp dir; fail on any byte drift
+#   scripts/syscall-diff-cases qemu <name> [args]  # run bin/<name>.elf under qemu-aarch64 in a temp
+#                                                  # dir; print stdout, stderr and the exit status
+#   scripts/syscall-diff-cases diff <name> [args]  # dev loop: qemu-aarch64 vs Lean `elf_run`
+#   scripts/syscall-diff-cases list                # list case names (one per line)
+# `SD_STDIN=<string>` sets the guest's stdin for `qemu` / `diff` (default: empty).
+#
+# Examples:
+#   scripts/syscall-diff-cases check
+#   scripts/syscall-diff-cases build write_ok openat_enoent
+#   SD_STDIN=hello scripts/syscall-diff-cases diff readv_stdin
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC="$REPO/Arm64/Testing/SyscallDiff/src/cases"
+BIN="$REPO/Arm64/Testing/SyscallDiff/bin"
+LLVM_VERSION_PIN="22.1.8"
+
+usage() { sed -n '9,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+case_names() {
+  local f
+  for f in "$SRC"/*.c; do
+    basename "$f" .c
+  done
+}
+
+compile_one() { # <name> <out.elf>
+  local name="$1" out="$2"
+  (cd "$SRC" && "$CLANG_BIN" --target=aarch64-linux-musl --ld-path="$LD_LLD_BIN" \
+    -static -nostdlib -ffreestanding -fno-builtin -fno-pie -fno-stack-protector \
+    -fno-sanitize=all -fno-unwind-tables -fno-asynchronous-unwind-tables -mgeneral-regs-only \
+    -O1 -ffunction-sections -fdata-sections -Wall -Werror \
+    -Wl,--gc-sections -Wl,--build-id=none -Wl,--strip-all -Wl,-e,_start \
+    -o "$out" "$name.c")
+}
+
+run_qemu() { # <name> <tmpdir> [args...]: writes q.out, q.err, q.code; stdin = $SD_STDIN
+  local n="$1" t="$2"
+  shift 2
+  local qemu
+  qemu="$(command -v qemu-aarch64 || "$REPO/scripts/fetch-qemu-aarch64")"
+  mkdir -p "$t/cwd"
+  printf '%s' "${SD_STDIN:-}" >"$t/stdin.bin"
+  set +e
+  (cd "$t/cwd" && env -i "$qemu" "$BIN/$n.elf" "$@" <"$t/stdin.bin" >"$t/q.out" 2>"$t/q.err")
+  echo $? >"$t/q.code"
+  set -e
+}
+
+check_llvm() {
+  if [[ -n "${CLANG:-}" ]]; then
+    CLANG_BIN="$CLANG"
+  elif [[ -n "${LLVM_PREFIX:-}" && -x "$LLVM_PREFIX/bin/clang" ]]; then
+    CLANG_BIN="$LLVM_PREFIX/bin/clang"
+  elif [[ -n "${ARM64_LLVM_DIR:-}" && -x "$ARM64_LLVM_DIR/bin/clang" ]]; then
+    CLANG_BIN="$ARM64_LLVM_DIR/bin/clang"
+  elif [[ -x "$HOME/.local/opt/llvm-${LLVM_VERSION_PIN}/bin/clang" ]]; then
+    CLANG_BIN="$HOME/.local/opt/llvm-${LLVM_VERSION_PIN}/bin/clang"
+  elif command -v clang-22 >/dev/null 2>&1; then
+    CLANG_BIN="$(command -v clang-22)"
+  elif command -v clang >/dev/null 2>&1; then
+    CLANG_BIN="$(command -v clang)"
+  else
+    echo "error: clang not found (run scripts/ci/install-toolchain.sh --llvm-cc or set CLANG / LLVM_PREFIX)" >&2
+    exit 1
+  fi
+  local resolved
+  if ! resolved="$(command -v "$CLANG_BIN" 2>/dev/null)"; then
+    echo "error: clang '$CLANG_BIN' is not executable" >&2
+    exit 1
+  fi
+  CLANG_BIN="$resolved"
+
+  local clang_dir
+  clang_dir="$(dirname "$CLANG_BIN")"
+  if [[ -n "${LD_LLD:-}" ]]; then
+    LD_LLD_BIN="$LD_LLD"
+  elif [[ "$clang_dir" != "." && -x "$clang_dir/ld.lld" ]]; then
+    LD_LLD_BIN="$clang_dir/ld.lld"
+  elif [[ -n "${LLVM_PREFIX:-}" && -x "$LLVM_PREFIX/bin/ld.lld" ]]; then
+    LD_LLD_BIN="$LLVM_PREFIX/bin/ld.lld"
+  elif [[ -n "${ARM64_LLVM_DIR:-}" && -x "$ARM64_LLVM_DIR/bin/ld.lld" ]]; then
+    LD_LLD_BIN="$ARM64_LLVM_DIR/bin/ld.lld"
+  elif [[ -x "$HOME/.local/opt/llvm-${LLVM_VERSION_PIN}/bin/ld.lld" ]]; then
+    LD_LLD_BIN="$HOME/.local/opt/llvm-${LLVM_VERSION_PIN}/bin/ld.lld"
+  elif command -v ld.lld >/dev/null 2>&1; then
+    LD_LLD_BIN="$(command -v ld.lld)"
+  else
+    echo "error: ld.lld not found (run scripts/ci/install-toolchain.sh --llvm-cc or set LD_LLD / LLVM_PREFIX)" >&2
+    exit 1
+  fi
+  if ! resolved="$(command -v "$LD_LLD_BIN" 2>/dev/null)"; then
+    echo "error: ld.lld '$LD_LLD_BIN' is not executable" >&2
+    exit 1
+  fi
+  LD_LLD_BIN="$resolved"
+
+  local clang_ver lld_ver ver_re
+  ver_re="${LLVM_VERSION_PIN//./\\.}"
+  clang_ver="$("$CLANG_BIN" --version | head -n1)"
+  if [[ ! "$clang_ver" =~ clang[[:space:]]version[[:space:]]${ver_re}([[:space:]]|$) ]]; then
+    echo "error: $CLANG_BIN reports '$clang_ver'; bin/*.elf are pinned to LLVM $LLVM_VERSION_PIN" >&2
+    exit 1
+  fi
+  lld_ver="$("$LD_LLD_BIN" --version | head -n1)"
+  if [[ ! "$lld_ver" =~ LLD[[:space:]]${ver_re}([[:space:]]|$) ]]; then
+    echo "error: $LD_LLD_BIN reports '$lld_ver'; bin/*.elf are pinned to LLVM $LLVM_VERSION_PIN" >&2
+    exit 1
+  fi
+}
+
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  build)
+    check_llvm
+    mkdir -p "$BIN"
+    names=("$@")
+    if [[ ${#names[@]} -eq 0 ]]; then mapfile -t names < <(case_names); fi
+    for n in "${names[@]}"; do
+      compile_one "$n" "$BIN/$n.elf"
+      echo "built bin/$n.elf"
+    done
+    ;;
+  check)
+    check_llvm
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    fail=0
+    while read -r n; do
+      compile_one "$n" "$tmp/$n.elf"
+      if ! cmp -s "$tmp/$n.elf" "$BIN/$n.elf"; then
+        echo "DRIFT: bin/$n.elf differs from a fresh build (or is missing)" >&2
+        fail=1
+      fi
+    done < <(case_names)
+    for f in "$BIN"/*.elf; do
+      n="$(basename "$f" .elf)"
+      if [[ "$n" != syscall_probe && ! -f "$SRC/$n.c" ]]; then
+        echo "ORPHAN: bin/$n.elf has no src/cases/$n.c" >&2
+        fail=1
+      fi
+    done
+    [[ $fail -eq 0 ]] && echo "syscall-diff-cases: all $(case_names | wc -l) case binaries reproduce"
+    exit $fail
+    ;;
+  qemu)
+    n="${1:?case name}"
+    shift
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    run_qemu "$n" "$tmp" "$@"
+    echo "--- stdout"
+    cat "$tmp/q.out"
+    echo "--- stderr"
+    cat "$tmp/q.err"
+    echo "--- exit $(cat "$tmp/q.code")"
+    ;;
+  diff)
+    # Developer loop only: compares qemu-aarch64 with the Lean model via `elf_run` (the paged
+    # runner). CI uses `unit_tests --syscall-diff` (`runElfImageFastMmap`).
+    n="${1:?case name}"
+    shift
+    elf_run="$REPO/Arm64/Testing/.lake/build/bin/elf_run"
+    [[ -x "$elf_run" ]] || { echo "error: build elf_run first: lake -d Arm64/Testing build elf_run" >&2; exit 1; }
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    run_qemu "$n" "$tmp" "$@"
+    python3 - "$n" "$tmp/req.json" "${SD_STDIN:-}" "$@" <<'PY'
+import json, sys
+name, out, stdin, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+json.dump({"argv": [name] + args, "dirs": [], "stdin_hex": stdin.encode().hex(),
+           "max_steps": 2000000}, open(out, "w"))
+PY
+    "$elf_run" run "$BIN/$n.elf" "$tmp/req.json" --out "$tmp/lean.json" >/dev/null || true
+    python3 - "$tmp" <<'PY'
+import json, sys, pathlib
+t = pathlib.Path(sys.argv[1])
+qo, qe, qc = (t / "q.out").read_bytes(), (t / "q.err").read_bytes(), int((t / "q.code").read_text())
+try:
+    r = json.loads((t / "lean.json").read_text())
+except Exception as e:
+    print(f"LEAN RUN FAILED: {e}"); sys.exit(1)
+lo, le = bytes.fromhex(r.get("stdout_hex", "")), bytes.fromhex(r.get("stderr_hex", ""))
+lc = r.get("exit_code")
+print(f"qemu: exit={qc}  lean: status={r.get('status')} exit={lc} signal={r.get('signal')} steps={r.get('steps')}")
+ok = qo == lo and qe == le and qc == lc
+ql, ll = qo.decode(errors="replace").splitlines(), lo.decode(errors="replace").splitlines()
+for i in range(max(len(ql), len(ll))):
+    a = ql[i] if i < len(ql) else "<none>"
+    b = ll[i] if i < len(ll) else "<none>"
+    print(("   " if a == b else "!! ") + f"qemu: {a!r:40} lean: {b!r}")
+if qe or le:
+    print(f"stderr qemu={qe!r}\nstderr lean={le!r}")
+print("MATCH" if ok else "MISMATCH")
+sys.exit(0 if ok else 1)
+PY
+    ;;
+  list)
+    case_names
+    ;;
+  -h | --help | "")
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

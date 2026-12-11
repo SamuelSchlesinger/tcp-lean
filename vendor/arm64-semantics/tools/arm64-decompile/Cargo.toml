@@ -1,0 +1,27 @@
+[package]
+name = "arm64-decompile"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Deterministic AArch64-to-LowIR decompiler emitting MachCFG, LeafHints, lifted IRFn,
+# and kernel-checked `decide +kernel` translation certificates for `ProofLib.VDec.Lift`.
+
+[lib]
+name = "arm64_decompile"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arm64-decompile"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+gimli = { version = "0.32", default-features = false, features = ["read", "std"] }
+object = "0.36"
+regex = "1"
+rust-obj2lean = { path = "../rust-obj2lean" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
