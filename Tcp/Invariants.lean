@@ -345,7 +345,7 @@ theorem stAckNext_props (st : TcpState) (cr fa : Bool)
     hasSyn st1 = true ∧ stPreSync st1 = false ∧ stPreRecv st1 = false ∧
       (stClosed st1 = true → cr = true) ∧ (stNoClose st1 = true → cr = false) ∧
       fa = stFinAck st1 := by
-  revert hoth hcr hnc hfm hfacr hsrfa hnla; cases st <;> revert cr fa <;> decide
+  revert hoth hcr hnc hfm hfacr hsrfa hnla; cases st <;> cases cr <;> cases fa <;> decide
 
 theorem wf_ack_next {ep ep1 : Endpoint} (hw : Wf ep) (hb : BaseInv ep1) (ha : AckInv ep1)
     (hst : ep1.state = ep.state) (hcr : ep1.closeRequested = ep.closeRequested)
